@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -73,9 +74,14 @@ from scripts.draft_engine.deck_optimizer import (
     parse_mana_pips,
 )
 from scripts.draft_engine.log_parser import (
+    DRAFT_NOTIFY_EVENT,
     DRAFT_STATUS_EVENT,
     GET_COMBINED_REQUEST_EVENT,
+    MAKE_PICK_EVENT,
+    _to_int_list,
 )
+from scripts.draft_engine.scoring_engine import is_card_splashable
+from scripts.draft_watcher import LiveDraftAssistant
 
 
 # ==============================================================================
@@ -897,3 +903,837 @@ class TestDraftweaverEndToEndPipeline:
         assert "Sideboard\n" in arena_text
         # Verify basic lands are listed in Deck section
         assert any(b in arena_text for b in BASIC_LAND_NAMES.values())
+
+
+# ==============================================================================
+# 8. P0 REGRESSION & POPPERIAN TESTS (PREMIER DRAFT, RAW DB, INSIGHTS, SPLASH)
+# ==============================================================================
+
+class TestToIntList:
+    """Unit and edge-case tests for `_to_int_list` sanitization."""
+
+    def test_comma_separated_strings_and_whitespace(self) -> None:
+        assert _to_int_list("106790,106613,106628") == [106790, 106613, 106628]
+        assert _to_int_list(" 101 , , 202, bad, 303 ") == [101, 202, 303]
+        assert _to_int_list("1, 2.5, -3, 4") == [1, -3, 4]
+
+    def test_empty_none_booleans_and_dicts(self) -> None:
+        assert _to_int_list("") == []
+        assert _to_int_list("   ") == []
+        assert _to_int_list(None) == []
+        assert _to_int_list(123) == []
+        assert _to_int_list([True, False, 101]) == [101]
+        assert _to_int_list([{"cardId": 0}, {"grpId": 42}, {"cardId": True}]) == [0, 42]
+        assert _to_int_list([{"cardId": None, "grpId": 99}, {"id": "77"}, {"cardId": "bad"}]) == [99, 77]
+
+
+class TestPremierDraftReplay:
+    """Hermetic anonymized Premier Draft replay, filtering, deduplication, and reset tests."""
+
+    @staticmethod
+    def _make_hermetic_parser(tmp_path: Path) -> ArenaLogParser:
+        resolver = CardResolver(
+            db_path=tmp_path / "nonexistent_cards.db",
+            arena_db_path=tmp_path / "nonexistent_raw.mtga",
+        )
+        return ArenaLogParser(resolver=resolver)
+
+    @staticmethod
+    def _build_courses_v2_noise_line(draft_pool_42: List[int]) -> str:
+        payload = {
+            "Courses": [
+                {
+                    "CourseId": "constructed-bo3-001",
+                    "InternalEventName": "Constructed_BestOf3",
+                    "CurrentModule": "CreateMatch",
+                    "CourseDeck": {
+                        "MainDeck": [{"cardId": 1001, "quantity": 4}],
+                        "Sideboard": [],
+                    },
+                },
+                {
+                    "CourseId": "jump-in-001",
+                    "InternalEventName": "Jump_In_2024",
+                    "CurrentModule": "CreateMatch",
+                    "CardPool": list(range(2001, 2041)),
+                },
+                {
+                    "CourseId": "alchemy-ladder-001",
+                    "InternalEventName": "Alchemy_Ladder",
+                    "CurrentModule": "CreateMatch",
+                    "CourseDeck": {
+                        "MainDeck": [{"cardId": 3001, "quantity": 4}],
+                        "Sideboard": [],
+                    },
+                },
+                {
+                    "CourseId": "premier-completed-001",
+                    "InternalEventName": "PremierDraft_ANON",
+                    "CurrentModule": "CreateMatch",
+                    "CardPool": list(draft_pool_42),
+                },
+            ]
+        }
+        return json.dumps(payload, separators=(",", ":"))
+
+    def test_full_42_pack_premier_draft_replay_and_noise_filtering(self, tmp_path: Path) -> None:
+        parser = self._make_hermetic_parser(tmp_path)
+        draft_id = "anon-draft-001"
+        lines: List[str] = []
+        expected_picks: List[int] = []
+        all_pool_42 = [900001 + (p * 20) + k for p in range(3) for k in range(14)]
+
+        lines.append(self._build_courses_v2_noise_line(all_pool_42))
+        seq = 0
+        for pack in range(1, 4):
+            pack_start = 900001 + (pack - 1) * 20
+            remaining = list(range(pack_start, pack_start + 14))
+            for pick in range(1, 15):
+                seq += 1
+                chosen = remaining[0]
+                notify_obj = {
+                    "draftId": draft_id,
+                    "SelfPick": pick,
+                    "SelfPack": pack,
+                    "PackCards": ",".join(str(cid) for cid in remaining),
+                }
+                lines.append(
+                    f"[UnityCrossThreadLogger]Draft.Notify {json.dumps(notify_obj, separators=(',', ':'))}"
+                )
+
+                req_inner = json.dumps(
+                    {
+                        "DraftId": draft_id,
+                        "GrpIds": [chosen],
+                        "Pack": pack,
+                        "Pick": pick,
+                    },
+                    separators=(",", ":"),
+                )
+                req_outer = {"id": f"req-{seq}", "request": req_inner}
+                lines.append(
+                    f"[UnityCrossThreadLogger]==> {MAKE_PICK_EVENT} {json.dumps(req_outer, separators=(',', ':'))}"
+                )
+                lines.append(f"<== {MAKE_PICK_EVENT}(req-{seq})")
+                lines.append('{"IsPickSuccessful":true}')
+
+                if seq in (1, 14, 28, 42):
+                    lines.append(self._build_courses_v2_noise_line(all_pool_42))
+
+                expected_picks.append(chosen)
+                remaining.pop(0)
+
+        states = parser.parse_log_text("\n".join(lines))
+
+        assert len(states) == 42
+        assert all(s.event_type == DRAFT_NOTIFY_EVENT for s in states)
+        assert all(s.indices_are_1_based for s in states)
+        assert [(s.pack_num_1_indexed, s.pick_num_1_indexed) for s in states] == [
+            (p, k) for p in range(1, 4) for k in range(1, 15)
+        ]
+        assert [len(s.drafted_pool) for s in states] == list(range(42))
+        assert parser.get_drafted_pool(draft_id) == expected_picks
+        assert len(parser.get_drafted_pool(draft_id)) == 42
+        assert all(not s.is_completed for s in states)
+
+        # Bare CourseDeck payload and bare EventGetCoursesV2 noise must emit 0 states
+        bare_deck = {"CourseDeck": {"MainDeck": [{"cardId": 1001, "quantity": 4}], "Sideboard": []}}
+        assert parser.parse_payload(bare_deck) is None
+        assert parser.parse_line(self._build_courses_v2_noise_line(all_pool_42)) is None
+
+    def test_mid_draft_notify_preserves_1_based_indices(self, tmp_path: Path) -> None:
+        parser = self._make_hermetic_parser(tmp_path)
+        line = (
+            '[UnityCrossThreadLogger]Draft.Notify '
+            '{"draftId":"anon-mid-001","SelfPick":3,"SelfPack":2,"PackCards":"900050,900051,900052"}'
+        )
+        state = parser.parse_line(line)
+        assert state is not None
+        assert state.event_type == DRAFT_NOTIFY_EVENT
+        assert state.indices_are_1_based is True
+        assert state.pack_num_1_indexed == 2
+        assert state.pick_num_1_indexed == 3
+        assert state.drafted_pool == []
+        assert state.pack_card_ids == [900050, 900051, 900052]
+
+    def test_make_pick_deduplication_malformed_isolation_and_reset(self, tmp_path: Path) -> None:
+        parser = self._make_hermetic_parser(tmp_path)
+
+        def emit_pick(draft_id: str, grp_ids: Any, pack: Any, pick: Any) -> None:
+            inner = json.dumps({"DraftId": draft_id, "GrpIds": grp_ids, "Pack": pack, "Pick": pick})
+            outer = json.dumps({"id": "req-x", "request": inner})
+            assert parser.parse_line(f"[UnityCrossThreadLogger]==> {MAKE_PICK_EVENT} {outer}") is None
+
+        # Valid pick 1,1
+        emit_pick("draft-A", [900001], 1, 1)
+        assert parser.get_drafted_pool("draft-A") == [900001]
+
+        # Duplicate (DraftId, Pack, Pick) must NOT grow pool
+        emit_pick("draft-A", [900099], 1, 1)
+        assert parser.get_drafted_pool("draft-A") == [900001]
+
+        # Duplicate grpId at a DIFFERENT (Pack, Pick) MUST be retained
+        emit_pick("draft-A", [900001], 1, 2)
+        assert parser.get_drafted_pool("draft-A") == [900001, 900001]
+
+        # Malformed picks must be ignored
+        for bad_grp, bad_pack, bad_pick in [
+            ([900010], 0, 3),
+            ([900011], 1, 0),
+            ([900012], True, 4),
+            ([900013], 1, 1.5),
+            ([], 1, 5),
+        ]:
+            emit_pick("draft-A", bad_grp, bad_pack, bad_pick)
+        assert parser.get_drafted_pool("draft-A") == [900001, 900001]
+
+        # Second draftId isolates pools cleanly
+        emit_pick("draft-B", [910001], 1, 1)
+        assert parser.get_drafted_pool("draft-A") == [900001, 900001]
+        assert parser.get_drafted_pool("draft-B") == [910001]
+
+        # Reset clears all pools and deduplication state
+        parser.reset_draft_state()
+        assert parser.get_drafted_pool("draft-A") == []
+        assert parser.get_drafted_pool("draft-B") == []
+        emit_pick("draft-A", [900777], 1, 1)
+        assert parser.get_drafted_pool("draft-A") == [900777]
+
+
+class TestCardResolverRawDbEnrichment:
+    """Hermetic mock Raw_CardDatabase_*.mtga paired with real data/cards.db enrichment."""
+
+    @staticmethod
+    def _create_mock_raw_db(path: Path) -> Path:
+        conn = sqlite3.connect(str(path))
+        cur = conn.cursor()
+        cur.execute(
+            """
+            CREATE TABLE Cards (
+                GrpId INTEGER PRIMARY KEY,
+                TitleId INTEGER,
+                OldSchoolManaText TEXT,
+                Rarity INTEGER,
+                Types TEXT,
+                Colors TEXT,
+                ExpansionCode TEXT,
+                AbilityIds TEXT
+            )
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE Localizations_enUS (
+                LocId INTEGER,
+                Formatted INTEGER,
+                Loc TEXT
+            )
+            """
+        )
+        cur.executemany(
+            "INSERT INTO Cards VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (800001, 6001, "o1oB", 3, "2", "3", "AVR", "1:7001"),
+                (800002, 6002, "oB", 2, "2", "3", "M11", ""),
+                (800003, 6003, "o1oGo(W/U)", 3, "2", "5", "TRK", "1:7003,2:7004"),
+            ],
+        )
+        cur.executemany(
+            "INSERT INTO Localizations_enUS VALUES (?, ?, ?)",
+            [
+                (6001, 0, "<nobr>Blood Artist</nobr>"),
+                (6001, 1, "WRONG_TITLE_PRIORITY"),
+                (7001, 0, "DUMMY RAW ABILITY THAT CARDS DB MUST OVERRIDE"),
+                (6002, 0, "<nobr>Viscera Seer</nobr>"),
+                (6003, 0, "<nobr>Synth Saurian Explorer</nobr>"),
+                (7003, 1, "WRONG_ABILITY_PRIORITY"),
+                (7003, 0, "<i>Landfall</i><nobr> —</nobr> Whenever a land enters, tap {oT} or pay {o6}."),
+                (7004, 2, "<nobr>Add {oG}.</nobr>"),
+            ],
+        )
+        conn.commit()
+        conn.close()
+        return path
+
+    def test_cards_db_enrichment_and_ability_ids_fallback(self, tmp_path: Path) -> None:
+        raw_db = self._create_mock_raw_db(tmp_path / "Raw_CardDatabase_mock.mtga")
+        resolver = CardResolver(arena_db_path=raw_db)
+
+        blood_artist = resolver.resolve_card(800001)
+        assert blood_artist["name"] == "Blood Artist"
+        assert "dies" in blood_artist["oracle_text"].lower()
+        assert "DUMMY RAW ABILITY" not in blood_artist["oracle_text"]
+        assert blood_artist["edhrec_rank"] is not None
+        assert blood_artist["type_line"] == "Creature — Vampire"
+
+        viscera_seer = resolver.resolve_card(800002)
+        assert viscera_seer["name"] == "Viscera Seer"
+        assert "sacrifice a creature" in viscera_seer["oracle_text"].lower()
+        assert viscera_seer["edhrec_rank"] is not None
+        assert viscera_seer["type_line"] == "Creature — Vampire Wizard"
+
+        bonus, notes, _ = calculate_synergy_bonus(viscera_seer, [blood_artist])
+        assert bonus > 0.0
+        assert len(notes) > 0
+
+        synthetic = resolver.resolve_card(800003)
+        assert synthetic["name"] == "Synth Saurian Explorer"
+        assert synthetic["mana_cost"] == "{1}{G}{W/U}"
+        assert synthetic["edhrec_rank"] is None
+        assert (
+            synthetic["oracle_text"]
+            == "Landfall — Whenever a land enters, tap {T} or pay {6}.\nAdd {G}."
+        )
+        for markup in ("<nobr>", "</nobr>", "<i>", "</i>", "{oT}", "{o6}", "{oG}"):
+            assert markup not in synthetic["oracle_text"]
+
+    def test_resolve_name_before_resolve_card_keeps_enrichment(self, tmp_path: Path) -> None:
+        raw_db = self._create_mock_raw_db(tmp_path / "Raw_CardDatabase_mock.mtga")
+        resolver = CardResolver(arena_db_path=raw_db)
+
+        assert resolver.resolve_name(800001) == "Blood Artist"
+        card = resolver.resolve_card(800001)
+        assert card["name"] == "Blood Artist"
+        assert "dies" in card["oracle_text"].lower()
+        assert card["edhrec_rank"] is not None
+        assert card["type_line"] == "Creature — Vampire"
+
+
+class TestLiveDraftAssistantOutput:
+    """Verify LiveDraftAssistant.on_pack_event prints micro_insights for every ranked card."""
+
+    def test_on_pack_event_renders_micro_insights(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assistant = LiveDraftAssistant(log_path=tmp_path / "Player.log")
+        hermetic_resolver = CardResolver(
+            db_path=tmp_path / "none.db",
+            arena_db_path=tmp_path / "none.mtga",
+        )
+        hermetic_resolver.register_card(
+            910001,
+            "Solar Archangel",
+            mana_cost="{3}{W}{W}",
+            cmc=5.0,
+            type_line="Creature — Angel",
+            colors=["W"],
+            rarity="rare",
+        )
+        hermetic_resolver.register_card(
+            910002,
+            "Reliable Grizzly",
+            mana_cost="{1}{G}",
+            cmc=2.0,
+            type_line="Creature — Bear",
+            colors=["G"],
+            rarity="common",
+            gih_wr=0.57,
+        )
+        hermetic_resolver.register_card(
+            910003,
+            "Format Destroyer",
+            mana_cost="{2}{B}{B}",
+            cmc=4.0,
+            type_line="Creature — Demon",
+            colors=["B"],
+            rarity="mythic",
+            gih_wr=0.64,
+        )
+        assistant.resolver = hermetic_resolver
+        assistant.parser.resolver = hermetic_resolver
+
+        state = DraftState(
+            event_type=DRAFT_NOTIFY_EVENT,
+            pack_number=1,
+            pick_number=1,
+            pack_card_ids=[910001, 910002, 910003],
+            drafted_pool=[],
+            indices_are_1_based=True,
+        )
+        expected_scored = assistant.engine.score_candidates(
+            hermetic_resolver.resolve_pack_cards(state.pack_card_ids),
+            [],
+            pack_num=1,
+            pick_num=1,
+        )
+
+        assistant.on_pack_event(state)
+        raw_out = capsys.readouterr().out
+        clean_out = re.sub(r"\x1b\[[0-9;]*m", "", raw_out)
+        pick_lines = [
+            line for line in clean_out.splitlines() if "PICK:" in line or line.lstrip().startswith("#")
+        ]
+        assert len(pick_lines) == 3
+
+        for line, card in zip(pick_lines, expected_scored):
+            insights = card["micro_insights"]
+            assert insights and insights[0].strip()
+            assert card["name"] in line
+            assert f" — {insights[0]}" in line
+
+        assert "Heuristic rating" in clean_out
+        assert "Solid limited staple" in clean_out
+        assert "Format bomb" in clean_out
+
+
+class TestSplashabilityAndColorCommitment:
+    """Off-color pip counting in is_card_splashable and splash weighting in color commitment."""
+
+    @pytest.mark.parametrize(
+        ("mana_cost", "cmc", "baseline", "archetype_colors", "expected"),
+        [
+            ("{2}{W}{U}", 4.0, 35.0, {"W", "G"}, True),
+            ("{2}{U}{U}", 4.0, 35.0, {"W", "G"}, False),
+            ("{2}{W}{U}", 4.0, 35.0, {"B", "R"}, False),
+            ("{2}{W}{W}{U}", 5.0, 35.0, {"W", "G"}, True),
+            ("{2}{W}{U}{U}", 5.0, 35.0, {"W", "G"}, False),
+            ("{W}{U}", 2.0, 35.0, {"W", "G"}, False),
+            ("{2}{W}{U}", 4.0, 25.0, {"W", "G"}, False),
+            ("{2}{W}{U}", 4.0, 35.0, None, False),
+            ("{3}{U}", 4.0, 35.0, None, True),
+            ("{2}{W/U}", 3.0, 35.0, {"W", "G"}, True),
+            ("{1}{U/B}{U/B}", 3.0, 35.0, {"W", "G"}, False),
+            ("{2/R}", 3.0, 35.0, {"W", "G"}, True),
+            ("{R/P}", 3.0, 35.0, {"W", "G"}, True),
+            ("{2}{W}{U}", 4.0, float("nan"), {"W", "G"}, False),
+            ("{2}{W}{U}", 4.0, 35.0, set(), False),
+        ],
+    )
+    def test_is_card_splashable_off_color_pips(
+        self,
+        mana_cost: str,
+        cmc: float,
+        baseline: float,
+        archetype_colors: Any,
+        expected: bool,
+    ) -> None:
+        card = {"name": "Splash Probe", "mana_cost": mana_cost, "cmc": cmc}
+        assert is_card_splashable(card, baseline, archetype_colors=archetype_colors) is expected
+
+    def test_color_commitment_prefers_splashable_over_double_off_color(self) -> None:
+        gw_pool = [
+            {"name": f"GW Signpost {i}", "colors": ["G", "W"], "mana_cost": "{G}{W}"}
+            for i in range(20)
+        ]
+        arch_probs = calculate_bayesian_archetype_probabilities(gw_pool)
+        assert max(arch_probs.items(), key=lambda kv: kv[1])[0] == "GW"
+
+        splash_card = {
+            "name": "Azorius Splash",
+            "colors": ["W", "U"],
+            "mana_cost": "{2}{W}{U}",
+            "cmc": 4.0,
+        }
+        double_off_card = {
+            "name": "Double Blue",
+            "colors": ["U"],
+            "mana_cost": "{2}{U}{U}",
+            "cmc": 4.0,
+        }
+
+        w_splash, ins_splash = calculate_color_commitment_weight(
+            splash_card, arch_probs, pack_num=3, pick_num=10, baseline_score=35.0
+        )
+        w_double, ins_double = calculate_color_commitment_weight(
+            double_off_card, arch_probs, pack_num=3, pick_num=10, baseline_score=35.0
+        )
+
+        assert w_splash > w_double + 0.25
+        assert any("splash" in ins.lower() for ins in ins_splash)
+        assert not any("splash" in ins.lower() for ins in ins_double)
+
+
+# ==============================================================================
+# 9. DIRECTIVE 7 ROUND-2 REMEDIATION REGRESSION TESTS (D1–D6)
+# ==============================================================================
+
+class TestDirective7Regressions:
+    """Popperian regression tests covering Round 1 Tribunal Directives 1–6."""
+
+    @staticmethod
+    def _make_hermetic_parser(tmp_path: Path) -> ArenaLogParser:
+        resolver = CardResolver(
+            db_path=tmp_path / "nonexistent_cards.db",
+            arena_db_path=tmp_path / "nonexistent_raw.mtga",
+        )
+        return ArenaLogParser(resolver=resolver)
+
+    # --- D1: parse_payload dispatch precedence ---
+    def test_d1_draft_status_with_empty_pack_cards_stays_in_draft_status(self, tmp_path: Path) -> None:
+        parser = self._make_hermetic_parser(tmp_path)
+        line = (
+            "[UnityCrossThreadLogger]Draft.DraftStatus "
+            '{"PackCards":"","PickedCards":[101,102],"DraftStatus":"Completed","PackNumber":2,"PickNumber":13}'
+        )
+        state = parser.parse_line(line)
+        assert state is not None
+        assert state.event_type == DRAFT_STATUS_EVENT
+        assert state.pack_card_ids == []
+        assert state.drafted_pool == [101, 102]
+        assert state.is_completed is True
+        assert state.indices_are_1_based is False
+
+    # --- D2: _parse_combined_request filtering & non-dict DraftProgress ---
+    def test_d2_combined_request_skips_inactive_courses_and_handles_corrupt_draft_progress(
+        self, tmp_path: Path
+    ) -> None:
+        parser = self._make_hermetic_parser(tmp_path)
+        payload = {
+            "method": GET_COMBINED_REQUEST_EVENT,
+            "Courses": [
+                {
+                    "CourseId": "c-prize",
+                    "InternalEventName": "PremierDraft_OLD",
+                    "CurrentModule": "ClaimPrize",
+                    "DraftPack": [11],
+                },
+                {
+                    "CourseId": "c-deckbuild",
+                    "InternalEventName": "PremierDraft_DECK",
+                    "CurrentModule": "DeckBuild",
+                    "DraftPack": [12],
+                },
+                {
+                    "CourseId": "c-completed",
+                    "InternalEventName": "PremierDraft_DONE",
+                    "CurrentModule": "Draft",
+                    "DraftStatus": "Completed",
+                    "DraftPack": [13],
+                },
+                {
+                    "CourseId": "c-unnamed-pool",
+                    "CardPool": [14, 15, 16],
+                },
+                {
+                    "CourseId": "c-bad-progress",
+                    "InternalEventName": "PremierDraft_BADPROG",
+                    "CurrentModule": "Draft",
+                    "DraftStatus": "Completed",
+                    "DraftProgress": "corrupt",
+                },
+                {
+                    "CourseId": "c-live",
+                    "InternalEventName": "PremierDraft_LIVE",
+                    "CurrentModule": "Draft",
+                    "DraftPack": [201, 202],
+                    "CardPool": [200],
+                },
+            ],
+        }
+        state = parser.parse_payload(payload)
+        assert state is not None
+        assert state.event_type == GET_COMBINED_REQUEST_EVENT
+        assert state.event_name == "PremierDraft_LIVE"
+        assert state.course_id == "c-live"
+        assert state.pack_card_ids == [201, 202]
+        assert state.drafted_pool == [200]
+
+        # Active course with non-dict DraftProgress must not raise AttributeError
+        corrupt_active = {
+            "method": GET_COMBINED_REQUEST_EVENT,
+            "Courses": [
+                {
+                    "CourseId": "c-corrupt-active",
+                    "InternalEventName": "PremierDraft_CORRUPT",
+                    "CurrentModule": "Draft",
+                    "DraftProgress": "corrupt",
+                    "DraftPack": [301],
+                }
+            ],
+        }
+        corrupt_state = parser.parse_payload(corrupt_active)
+        assert corrupt_state is not None
+        assert corrupt_state.pack_card_ids == [301]
+
+        # Unnamed course with CardPool only (no InternalEventName, DraftPack, or DraftStatus) -> None
+        unnamed_only = {
+            "method": GET_COMBINED_REQUEST_EVENT,
+            "Courses": [{"CourseId": "c-pool-only", "CardPool": [401, 402, 403]}],
+        }
+        assert parser.parse_payload(unnamed_only) is None
+
+    # --- D3: EventPlayerDraftMakePick failure rollback & dangling response ---
+    def test_d3_make_pick_split_line_failure_rollback_and_retry(self, tmp_path: Path) -> None:
+        parser = self._make_hermetic_parser(tmp_path)
+
+        fail_req = json.dumps({"DraftId": "d1", "GrpIds": [101], "Pack": 1, "Pick": 1})
+        assert parser.parse_line(
+            f"[UnityCrossThreadLogger]==> {MAKE_PICK_EVENT} "
+            f'{json.dumps({"id": "req-fail-1", "request": fail_req})}'
+        ) is None
+        assert parser.get_drafted_pool("d1") == [101]
+        assert "req-fail-1" in parser._pending_pick_reqs
+
+        assert parser.parse_line(f"<== {MAKE_PICK_EVENT}(req-fail-1)") is None
+        assert parser._awaiting_pick_response_id == "req-fail-1"
+        assert parser.parse_line('{"IsPickSuccessful":false}') is None
+
+        assert parser.get_drafted_pool("d1") == []
+        assert ("d1", 1, 1) not in parser._seen_picks
+        assert parser._pending_pick_reqs == {}
+        assert parser._awaiting_pick_response_id is None
+
+        ok_req = json.dumps({"DraftId": "d1", "GrpIds": [202], "Pack": 1, "Pick": 1})
+        assert parser.parse_line(
+            f"[UnityCrossThreadLogger]==> {MAKE_PICK_EVENT} "
+            f'{json.dumps({"id": "req-ok-1", "request": ok_req})}'
+        ) is None
+        assert parser.parse_line(f"<== {MAKE_PICK_EVENT}(req-ok-1)") is None
+        assert parser.parse_line('{"IsPickSuccessful":true}') is None
+
+        assert parser.get_drafted_pool("d1") == [202]
+        assert parser._pending_pick_reqs == {}
+        assert parser._awaiting_pick_response_id is None
+
+    def test_d3_make_pick_inline_out_of_order_rollback_and_dangling_response(
+        self, tmp_path: Path
+    ) -> None:
+        parser = self._make_hermetic_parser(tmp_path)
+
+        req1 = json.dumps({"DraftId": "d2", "GrpIds": [111], "Pack": 1, "Pick": 1})
+        req2 = json.dumps({"DraftId": "d2", "GrpIds": [222], "Pack": 1, "Pick": 2})
+        parser.parse_line(
+            f"[UnityCrossThreadLogger]==> {MAKE_PICK_EVENT} "
+            f'{json.dumps({"id": "req-inline", "request": req1})}'
+        )
+        parser.parse_line(
+            f"[UnityCrossThreadLogger]==> {MAKE_PICK_EVENT} "
+            f'{json.dumps({"id": "req-second", "request": req2})}'
+        )
+        assert parser.get_drafted_pool("d2") == [111, 222]
+
+        # Out-of-order inline failure removes only 111 and retains 222
+        assert (
+            parser.parse_line(f'<== {MAKE_PICK_EVENT}(req-inline) {{"IsPickSuccessful":false}}')
+            is None
+        )
+        assert parser.get_drafted_pool("d2") == [222]
+        assert ("d2", 1, 1) not in parser._seen_picks
+        assert ("d2", 1, 2) in parser._seen_picks
+
+        assert (
+            parser.parse_line(f'<== {MAKE_PICK_EVENT}(req-second) {{"IsPickSuccessful":true}}')
+            is None
+        )
+        assert parser.get_drafted_pool("d2") == [222]
+        assert parser._pending_pick_reqs == {}
+
+        # Dangling _awaiting_pick_response_id clears cleanly before subsequent Draft.Notify
+        req3 = json.dumps({"DraftId": "d3", "GrpIds": [333], "Pack": 1, "Pick": 1})
+        parser.parse_line(
+            f"[UnityCrossThreadLogger]==> {MAKE_PICK_EVENT} "
+            f'{json.dumps({"id": "req-dangle", "request": req3})}'
+        )
+        parser.parse_line(f"<== {MAKE_PICK_EVENT}(req-dangle)")
+        assert parser._awaiting_pick_response_id == "req-dangle"
+
+        notify_state = parser.parse_line(
+            '[UnityCrossThreadLogger]Draft.Notify {"draftId":"d3","SelfPick":2,"SelfPack":1,"PackCards":"401,402"}'
+        )
+        assert parser._awaiting_pick_response_id is None
+        assert notify_state is not None
+        assert notify_state.event_type == DRAFT_NOTIFY_EVENT
+        assert notify_state.pack_card_ids == [401, 402]
+        assert notify_state.drafted_pool == [333]
+
+    # --- D4: Draft.Notify empty/missing PackCards ---
+    @pytest.mark.parametrize(
+        "notify_body",
+        [
+            '{"draftId":"d4","SelfPack":1,"SelfPick":2}',
+            '{"draftId":"d4","SelfPack":1,"SelfPick":2,"PackCards":""}',
+            '{"draftId":"d4","SelfPack":1,"SelfPick":2,"PackCards":"bad"}',
+        ],
+    )
+    def test_d4_draft_notify_missing_or_empty_pack_cards_returns_none(
+        self, tmp_path: Path, notify_body: str
+    ) -> None:
+        parser = self._make_hermetic_parser(tmp_path)
+        req = json.dumps({"DraftId": "d4", "GrpIds": [501], "Pack": 1, "Pick": 1})
+        parser.parse_line(
+            f"[UnityCrossThreadLogger]==> {MAKE_PICK_EVENT} "
+            f'{json.dumps({"id": "req-d4", "request": req})}'
+        )
+        assert parser.parse_line(f"[UnityCrossThreadLogger]Draft.Notify {notify_body}") is None
+
+    # --- D5: CardResolver URI escaping, symlink WAL, and error-cache poisoning ---
+    def test_d5_raw_db_uri_escaping_with_spaces_and_hash(self, tmp_path: Path) -> None:
+        raw_dir = tmp_path / "mtga raw #1"
+        raw_dir.mkdir(parents=True)
+        raw_db = raw_dir / "Raw_CardDatabase_mock.mtga"
+        conn = sqlite3.connect(str(raw_db))
+        cur = conn.cursor()
+        cur.execute(
+            """
+            CREATE TABLE Cards (
+                GrpId INTEGER PRIMARY KEY,
+                TitleId INTEGER,
+                OldSchoolManaText TEXT,
+                Rarity INTEGER,
+                Types TEXT,
+                Colors TEXT,
+                ExpansionCode TEXT,
+                AbilityIds TEXT
+            )
+            """
+        )
+        cur.execute("CREATE TABLE Localizations_enUS (LocId INTEGER, Formatted INTEGER, Loc TEXT)")
+        cur.execute("INSERT INTO Cards VALUES (800101, 9001, 'o2oU', 3, '2', '2', 'TST', '')")
+        cur.execute("INSERT INTO Localizations_enUS VALUES (9001, 0, '<nobr>Hash Space Card</nobr>')")
+        conn.commit()
+        conn.close()
+
+        resolver = CardResolver(db_path=tmp_path / "none.db", arena_db_path=raw_db)
+        card = resolver.resolve_card(800101)
+        assert card["name"] == "Hash Space Card"
+        assert card["mana_cost"] == "{2}{U}"
+
+    def test_d5_symlink_to_wal_db_reads_active_wal_data(self, tmp_path: Path) -> None:
+        real_dir = tmp_path / "real_db_target"
+        real_dir.mkdir(parents=True)
+        real_db = real_dir / "cards.db"
+        writer = sqlite3.connect(str(real_db))
+        try:
+            writer.execute("PRAGMA journal_mode=WAL;")
+            writer.execute("PRAGMA wal_autocheckpoint=0;")
+            writer.execute(
+                """
+                CREATE TABLE cards (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT,
+                    name_lower TEXT,
+                    oracle_text TEXT,
+                    edhrec_rank INTEGER,
+                    type_line TEXT
+                )
+                """
+            )
+            writer.execute(
+                "INSERT INTO cards VALUES (1, 'Seed Card', 'seed card', 'Seed text.', 100, 'Creature')"
+            )
+            writer.commit()
+            writer.execute(
+                "INSERT INTO cards VALUES (2, 'Wal Card', 'wal card', 'From WAL.', 77, 'Instant')"
+            )
+            writer.commit()
+
+            wal_sidecar = Path(f"{real_db.resolve()}-wal")
+            assert wal_sidecar.exists() and wal_sidecar.stat().st_size > 0
+
+            link_db = tmp_path / "symlink_cards.db"
+            link_db.symlink_to(real_db)
+
+            resolver = CardResolver(db_path=link_db, arena_db_path=tmp_path / "none.mtga")
+            wal_card = resolver.resolve_card(2)
+            assert wal_card["name"] == "Wal Card"
+            assert wal_card["oracle_text"] == "From WAL."
+            enrichment = resolver._enrich_from_cards_db_by_name("Wal Card")
+            assert enrichment["oracle_text"] == "From WAL."
+            assert enrichment["edhrec_rank"] == 77
+            assert enrichment["type_line"] == "Instant"
+        finally:
+            writer.close()
+
+    def test_d5_corrupt_db_does_not_poison_schema_or_enrich_cache(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "cards.db"
+        db_path.write_bytes(b"not a valid sqlite database")
+
+        resolver = CardResolver(db_path=db_path, arena_db_path=tmp_path / "none.mtga")
+        assert resolver._enrich_from_cards_db_by_name("Recovered Card") == {}
+        assert resolver._schema_inspected is False
+        assert "recovered card" not in resolver._name_enrich_cache
+
+        # Replace corrupt file with a valid SQLite DB on the same resolver instance
+        db_path.unlink()
+        conn = sqlite3.connect(str(db_path))
+        conn.execute(
+            """
+            CREATE TABLE cards (
+                id INTEGER PRIMARY KEY,
+                name TEXT,
+                name_lower TEXT,
+                oracle_text TEXT,
+                edhrec_rank INTEGER,
+                type_line TEXT
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO cards VALUES (10, 'Recovered Card', 'recovered card', 'Draw a card.', 420, 'Instant')"
+        )
+        conn.commit()
+        conn.close()
+
+        enriched = resolver._enrich_from_cards_db_by_name("Recovered Card")
+        assert enriched["oracle_text"] == "Draw a card."
+        assert enriched["edhrec_rank"] == 420
+        assert enriched["type_line"] == "Instant"
+        assert resolver._schema_inspected is True
+
+    # --- D6: scoring_engine hybrid/twobrid on-color & archetype-blind hybrid ---
+    def test_d6_archetype_blind_hybrid_and_on_color_commitment_weights(self) -> None:
+        assert (
+            is_card_splashable(
+                {"mana_cost": "{2}{W/U}", "cmc": 3.0}, 35.0, archetype_colors=None
+            )
+            is True
+        )
+        assert (
+            is_card_splashable(
+                {"mana_cost": "{2}{W}{U}", "cmc": 3.0}, 35.0, archetype_colors=None
+            )
+            is False
+        )
+        assert (
+            is_card_splashable(
+                {"mana_cost": "{2}{W/U}{W}", "cmc": 3.0}, 35.0, archetype_colors=None
+            )
+            is False
+        )
+
+        gw_pool = [
+            {"name": f"GW Signpost {i}", "colors": ["G", "W"], "mana_cost": "{G}{W}"}
+            for i in range(20)
+        ]
+        arch_probs = calculate_bayesian_archetype_probabilities(gw_pool)
+        assert max(arch_probs.items(), key=lambda kv: kv[1])[0] == "GW"
+
+        hybrid_card = {
+            "name": "Azorius Hybrid",
+            "colors": ["W", "U"],
+            "mana_cost": "{2}{W/U}",
+            "cmc": 3.0,
+        }
+        twobrid_card = {
+            "name": "Red Twobrid",
+            "colors": ["R"],
+            "mana_cost": "{2}{2/R}",
+            "cmc": 3.0,
+        }
+        splash_card = {
+            "name": "Azorius Splash",
+            "colors": ["W", "U"],
+            "mana_cost": "{2}{W}{U}",
+            "cmc": 4.0,
+        }
+
+        w_hybrid, ins_hybrid = calculate_color_commitment_weight(
+            hybrid_card, arch_probs, pack_num=3, pick_num=10, baseline_score=35.0
+        )
+        w_twobrid, ins_twobrid = calculate_color_commitment_weight(
+            twobrid_card, arch_probs, pack_num=3, pick_num=10, baseline_score=35.0
+        )
+        w_splash, ins_splash = calculate_color_commitment_weight(
+            splash_card, arch_probs, pack_num=3, pick_num=10, baseline_score=35.0
+        )
+
+        assert w_hybrid > 0.95
+        assert not any("single off-color pip" in s.lower() for s in ins_hybrid)
+        assert not any("splash" in s.lower() for s in ins_hybrid)
+
+        assert w_twobrid > 0.95
+        assert not any("single off-color pip" in s.lower() for s in ins_twobrid)
+        assert not any("splash" in s.lower() for s in ins_twobrid)
+
+        assert 0.40 <= w_splash <= 0.55
+        assert any("single off-color pip" in s.lower() for s in ins_splash)

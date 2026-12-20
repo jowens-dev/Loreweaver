@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 # Standard MTG Arena log identifiers
 DRAFT_STATUS_EVENT = "Draft.DraftStatus"
 GET_COMBINED_REQUEST_EVENT = "Event.GetCombinedRequest"
+DRAFT_NOTIFY_EVENT = "Draft.Notify"
+MAKE_PICK_EVENT = "EventPlayerDraftMakePick"
 BOT_DRAFT_MODULE = "BotDraft"
 DRAFT_MODULE = "Draft"
 
@@ -35,6 +37,7 @@ _UNITY_LOGGER_PREFIX_RE = re.compile(
     r"^\[UnityCrossThreadLogger\](?:[^:<=>\n]+:\s*)?(?:[<=]{2,3}>\s*)?([A-Za-z0-9_.]+)(?:\(\d+\))?\s*(.*)$"
 )
 _ARROW_PREFIX_RE = re.compile(r"^(?:[<=]{2,3}>\s*)([A-Za-z0-9_.]+)(?:\(\d+\))?\s*(.*)$")
+_MAKE_PICK_RESP_RE = re.compile(r"EventPlayerDraftMakePick\(([^)\s]+)\)")
 
 
 def _find_workspace_root() -> Path:
@@ -66,10 +69,13 @@ class DraftState:
     raw_payload: Dict[str, Any] = field(default_factory=dict)
     resolved_pack_names: List[str] = field(default_factory=list)
     resolved_pool_names: List[str] = field(default_factory=list)
+    indices_are_1_based: bool = False
 
     @property
     def pack_num_1_indexed(self) -> int:
         """Normalized 1-indexed pack number (Pack 1, 2, or 3)."""
+        if self.indices_are_1_based:
+            return max(1, self.pack_number)
         if len(self.drafted_pool) >= 28:
             return 3
         elif len(self.drafted_pool) >= 14:
@@ -83,6 +89,8 @@ class DraftState:
     @property
     def pick_num_1_indexed(self) -> int:
         """Normalized 1-indexed pick number (Pick 1 to 14/15)."""
+        if self.indices_are_1_based:
+            return max(1, self.pick_number)
         if self.drafted_pool:
             return (len(self.drafted_pool) % 14) + 1
         if 0 <= self.pick_number <= 14:
@@ -156,11 +164,14 @@ class CardResolver:
 
         self._name_cache: Dict[int, str] = {}
         self._card_cache: Dict[int, Dict[str, Any]] = {}
+        self._name_enrich_cache: Dict[str, Dict[str, Any]] = {}
         self._memory_overrides: Dict[int, Dict[str, Any]] = {}
         self._schema_inspected = False
         self._id_col: Optional[str] = None
         self._name_col: Optional[str] = None
         self._has_cards_table = False
+        self._cards_columns: Set[str] = set()
+        self._has_card_aliases_table = False
 
     def register_card(
         self,
@@ -201,7 +212,6 @@ class CardResolver:
         """Inspect table schema in SQLite database to dynamically bind columns."""
         if self._schema_inspected:
             return
-        self._schema_inspected = True
         try:
             cursor = conn.cursor()
             cursor.execute(
@@ -210,12 +220,21 @@ class CardResolver:
             row = cursor.fetchone()
             if not row:
                 self._has_cards_table = False
+                self._cards_columns = set()
+                self._has_card_aliases_table = False
+                self._schema_inspected = True
                 return
 
             table_name = row[0]
             self._has_cards_table = True
             cursor.execute(f"PRAGMA table_info({table_name})")
             columns = [r[1] for r in cursor.fetchall()]
+            self._cards_columns = set(columns)
+
+            cursor.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='card_aliases'"
+            )
+            self._has_card_aliases_table = bool(cursor.fetchone())
 
             # Determine ID column priority
             for col in ("grpId", "grpid", "arena_id", "id"):
@@ -233,48 +252,213 @@ class CardResolver:
             if not self._name_col and len(columns) > 1:
                 self._name_col = columns[1]
 
+            self._schema_inspected = True
+
         except Exception as e:
             logger.debug(f"Schema inspection failed: {e}")
             self._has_cards_table = False
+            self._cards_columns = set()
+            self._has_card_aliases_table = False
 
     def _get_connection(self) -> Optional[sqlite3.Connection]:
-        """Obtain a SQLite connection if the file exists."""
+        """Obtain a SQLite connection if the file exists (handling WAL-mode DBs cleanly)."""
         if not self.db_path.exists():
             return None
+        resolved_db = self.db_path.resolve()
+        resolved_uri = resolved_db.as_uri()
+        conn: Optional[sqlite3.Connection] = None
         try:
-            conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
+            conn = sqlite3.connect(f"{resolved_uri}?mode=ro", uri=True)
+            conn.execute("SELECT name FROM sqlite_master LIMIT 1")
             conn.row_factory = sqlite3.Row
             return conn
-        except sqlite3.OperationalError:
+        except sqlite3.DatabaseError:
+            if conn is not None:
+                conn.close()
+                conn = None
+            # WAL-mode DBs without an existing -shm fail on mode=ro; use immutable=1
+            # only when no non-empty WAL sidecar is present, otherwise fall back normally.
+            wal_path = Path(f"{resolved_db}-wal")
+            try:
+                has_active_wal = wal_path.exists() and wal_path.stat().st_size > 0
+            except OSError:
+                has_active_wal = False
+            if not has_active_wal:
+                try:
+                    conn = sqlite3.connect(f"{resolved_uri}?mode=ro&immutable=1", uri=True)
+                    conn.execute("SELECT name FROM sqlite_master LIMIT 1")
+                    conn.row_factory = sqlite3.Row
+                    return conn
+                except sqlite3.DatabaseError:
+                    if conn is not None:
+                        conn.close()
+                        conn = None
             try:
                 conn = sqlite3.connect(str(self.db_path))
                 conn.row_factory = sqlite3.Row
                 return conn
             except Exception as e:
+                if conn is not None:
+                    conn.close()
                 logger.debug(f"Failed to connect to SQLite at {self.db_path}: {e}")
                 return None
+
+    @staticmethod
+    def _clean_mtga_text(text: str) -> str:
+        """Normalize MTGA localization markup (mana symbols and HTML tags)."""
+        if not text:
+            return ""
+        cleaned = re.sub(r"\{o([^}]+)\}", r"{\1}", str(text))
+        cleaned = re.sub(r"</?[^>]+>", "", cleaned)
+        return cleaned.strip()
+
+    def _enrich_from_cards_db_by_name(self, name: str) -> Dict[str, Any]:
+        """Look up supplemental metadata (oracle_text, edhrec_rank, type_line) from cards.db by name."""
+        name_clean = self._clean_mtga_text(name)
+        if not name_clean:
+            return {}
+        name_lower = name_clean.lower()
+        if name_lower in self._name_enrich_cache:
+            return dict(self._name_enrich_cache[name_lower])
+
+        result: Dict[str, Any] = {}
+        queried_ok = False
+        conn = self._get_connection()
+        if conn is not None:
+            try:
+                self._inspect_schema(conn)
+                if self._has_cards_table:
+                    cursor = conn.cursor()
+                    row = None
+                    if "name_lower" in self._cards_columns:
+                        cursor.execute(
+                            "SELECT * FROM cards WHERE name_lower = ? LIMIT 1",
+                            (name_lower,),
+                        )
+                        row = cursor.fetchone()
+                        if row is None and self._has_card_aliases_table:
+                            cursor.execute(
+                                "SELECT canonical_name_lower FROM card_aliases WHERE alias_lower = ? LIMIT 1",
+                                (name_lower,),
+                            )
+                            alias_row = cursor.fetchone()
+                            if alias_row and alias_row[0]:
+                                cursor.execute(
+                                    "SELECT * FROM cards WHERE name_lower = ? LIMIT 1",
+                                    (alias_row[0],),
+                                )
+                                row = cursor.fetchone()
+                    elif self._name_col:
+                        cursor.execute(
+                            f"SELECT * FROM cards WHERE LOWER({self._name_col}) = ? LIMIT 1",
+                            (name_lower,),
+                        )
+                        row = cursor.fetchone()
+
+                    if row is not None:
+                        d = dict(row)
+                        if d.get("oracle_text"):
+                            result["oracle_text"] = str(d["oracle_text"])
+                        if d.get("edhrec_rank") is not None:
+                            result["edhrec_rank"] = d["edhrec_rank"]
+                        if d.get("type_line"):
+                            result["type_line"] = str(d["type_line"])
+                queried_ok = self._schema_inspected
+            except Exception as e:
+                logger.debug(f"Error enriching card metadata for '{name_clean}': {e}")
+            finally:
+                conn.close()
+
+        if queried_ok:
+            self._name_enrich_cache[name_lower] = result
+        return dict(result)
 
     def _resolve_from_arena_raw_db(self, gid: int) -> Optional[Dict[str, Any]]:
         """Query card details from MTGA's Raw_CardDatabase_*.mtga if available."""
         if not self.arena_db_path or not self.arena_db_path.exists():
             return None
+        conn: Optional[sqlite3.Connection] = None
         try:
-            conn = sqlite3.connect(f"file:{self.arena_db_path}?mode=ro", uri=True)
+            conn = sqlite3.connect(f"{self.arena_db_path.resolve().as_uri()}?mode=ro", uri=True)
             cursor = conn.cursor()
-            query = """
-                SELECT c.GrpId, loc.Loc, c.OldSchoolManaText, c.Rarity, c.Types, c.Colors, c.ExpansionCode
+            cursor.execute("PRAGMA table_info(Cards)")
+            card_cols = {r[1] for r in cursor.fetchall()}
+            has_ability_ids = "AbilityIds" in card_cols
+            cursor.execute("PRAGMA table_info(Localizations_enUS)")
+            loc_cols = {r[1] for r in cursor.fetchall()}
+            has_formatted = "Formatted" in loc_cols
+
+            ability_expr = "c.AbilityIds" if has_ability_ids else "NULL"
+            query = f"""
+                SELECT c.GrpId, c.TitleId, c.OldSchoolManaText, c.Rarity, c.Types, c.Colors, c.ExpansionCode, {ability_expr}
                 FROM Cards c
-                JOIN Localizations_enUS loc ON c.TitleId = loc.LocId
                 WHERE c.GrpId = ?
                 LIMIT 1
             """
             cursor.execute(query, (gid,))
             row = cursor.fetchone()
-            conn.close()
             if not row:
                 return None
 
-            gid_val, name, mana_raw, rarity_int, types_raw, colors_raw, set_code = row
+            gid_val, title_id, mana_raw, rarity_int, types_raw, colors_raw, set_code, ability_ids_raw = row
+
+            if has_formatted:
+                cursor.execute(
+                    """
+                    SELECT Loc FROM Localizations_enUS
+                    WHERE LocId = ?
+                    ORDER BY CASE WHEN Formatted = 0 THEN 0 WHEN Formatted = 2 THEN 1 ELSE 2 END
+                    LIMIT 1
+                    """,
+                    (title_id,),
+                )
+            else:
+                cursor.execute(
+                    "SELECT Loc FROM Localizations_enUS WHERE LocId = ? LIMIT 1",
+                    (title_id,),
+                )
+            title_row = cursor.fetchone()
+            if not title_row or title_row[0] is None:
+                return None
+            name = self._clean_mtga_text(str(title_row[0]))
+
+            enrichment = self._enrich_from_cards_db_by_name(name)
+            oracle_text = str(enrichment.get("oracle_text") or "")
+            edhrec_rank = enrichment.get("edhrec_rank")
+
+            if not oracle_text and ability_ids_raw:
+                ability_lines: List[str] = []
+                for pair in str(ability_ids_raw).split(","):
+                    pair = pair.strip()
+                    if not pair:
+                        continue
+                    parts = pair.split(":")
+                    loc_token = parts[1].strip() if len(parts) == 2 else ""
+                    if not loc_token.isdigit():
+                        continue
+                    loc_id = int(loc_token)
+                    if has_formatted:
+                        cursor.execute(
+                            """
+                            SELECT Loc FROM Localizations_enUS
+                            WHERE LocId = ?
+                            ORDER BY CASE WHEN Formatted = 0 THEN 0 WHEN Formatted = 2 THEN 1 ELSE 2 END
+                            LIMIT 1
+                            """,
+                            (loc_id,),
+                        )
+                    else:
+                        cursor.execute(
+                            "SELECT Loc FROM Localizations_enUS WHERE LocId = ? LIMIT 1",
+                            (loc_id,),
+                        )
+                    loc_row = cursor.fetchone()
+                    if loc_row and loc_row[0]:
+                        cleaned_loc = self._clean_mtga_text(str(loc_row[0]))
+                        if cleaned_loc:
+                            ability_lines.append(cleaned_loc)
+                if ability_lines:
+                    oracle_text = "\n".join(ability_lines)
 
             tokens = [t for t in (mana_raw or "").split("o") if t]
             cost_str = "".join(f"{{{t.strip('()')}}}" for t in tokens)
@@ -291,6 +475,8 @@ class CardResolver:
 
             type_map = {1: "Artifact", 2: "Creature", 3: "Enchantment", 4: "Instant", 5: "Land", 8: "Planeswalker", 10: "Sorcery", 14: "Battle"}
             type_line = " ".join(type_map[int(t.strip())] for t in str(types_raw).split(",") if t.strip().isdigit() and int(t.strip()) in type_map)
+            if enrichment.get("type_line"):
+                type_line = str(enrichment["type_line"])
 
             rarity_map = {1: "basic", 2: "common", 3: "uncommon", 4: "rare", 5: "mythic"}
             rarity = rarity_map.get(rarity_int, "common")
@@ -306,11 +492,16 @@ class CardResolver:
                 "color_identity": colors,
                 "rarity": rarity,
                 "set_code": set_code or "",
+                "oracle_text": oracle_text,
+                "edhrec_rank": edhrec_rank,
             }
             return card_dict
         except Exception as e:
             logger.debug(f"Failed to query arena raw DB: {e}")
             return None
+        finally:
+            if conn is not None:
+                conn.close()
 
     def resolve_name(self, grp_id: Union[int, str]) -> str:
         """Resolve a grpId to its canonical card name string."""
@@ -478,17 +669,34 @@ def _decode_json_payload(data: Any) -> Optional[Dict[str, Any]]:
 
 
 def _to_int_list(items: Any) -> List[int]:
-    """Safely sanitize an arbitrary collection into a list of integers."""
+    """Safely sanitize an arbitrary collection or comma-separated string into a list of integers."""
     if not items:
         return []
+    if isinstance(items, str):
+        result: List[int] = []
+        for token in items.split(","):
+            cleaned = token.strip()
+            if not cleaned:
+                continue
+            try:
+                result.append(int(cleaned))
+            except (ValueError, TypeError):
+                pass
+        return result
     if not isinstance(items, (list, tuple, set)):
         return []
 
-    result: List[int] = []
+    result = []
     for item in items:
+        if isinstance(item, bool):
+            continue
         if isinstance(item, dict):
-            cid = item.get("cardId") or item.get("grpId") or item.get("id")
-            if cid is not None:
+            cid: Any = None
+            for key in ("cardId", "grpId", "id"):
+                if key in item and item[key] is not None:
+                    cid = item[key]
+                    break
+            if cid is not None and not isinstance(cid, bool):
                 try:
                     result.append(int(cid))
                 except (ValueError, TypeError):
@@ -510,9 +718,36 @@ class ArenaLogParser:
         db_path: Optional[Union[str, Path]] = None,
     ) -> None:
         self.resolver = resolver or CardResolver(db_path=db_path)
+        self._draft_pools: Dict[str, List[int]] = {}
+        self._seen_picks: Set[Tuple[str, int, int]] = set()
+        self._active_draft_id: Optional[str] = None
+        self._pending_pick_reqs: Dict[str, Tuple[Tuple[str, int, int], str, List[int]]] = {}
+        self._awaiting_pick_response_id: Optional[str] = None
+
+    def reset_draft_state(self) -> None:
+        """Clear accumulated Premier Draft pools and pick deduplication state."""
+        self._draft_pools.clear()
+        self._seen_picks.clear()
+        self._active_draft_id = None
+        self._pending_pick_reqs.clear()
+        self._awaiting_pick_response_id = None
+
+    def get_drafted_pool(self, draft_id: Optional[str] = None) -> List[int]:
+        """Return a copy of the drafted pool for draft_id, active draft, or default."""
+        key = (
+            (draft_id.strip() if isinstance(draft_id, str) else None)
+            or self._active_draft_id
+            or "default"
+        )
+        return list(self._draft_pools.get(key, []))
+
+    @property
+    def drafted_pool(self) -> List[int]:
+        """Return a copy of the active draft's accumulated card pool."""
+        return self.get_drafted_pool()
 
     def is_draft_event(self, text_or_dict: Union[str, Dict[str, Any]]) -> bool:
-        """Determines if the payload represents Draft.DraftStatus or Event.GetCombinedRequest."""
+        """Determines if the payload represents a supported MTGA draft event."""
         if isinstance(text_or_dict, dict):
             # Check explicit method/request keys
             for k in ("method", "request", "EventName", "eventName"):
@@ -520,6 +755,8 @@ class ArenaLogParser:
                 if (
                     DRAFT_STATUS_EVENT in val
                     or GET_COMBINED_REQUEST_EVENT in val
+                    or DRAFT_NOTIFY_EVENT in val
+                    or MAKE_PICK_EVENT in val
                     or val in (BOT_DRAFT_MODULE, DRAFT_MODULE)
                 ):
                     return True
@@ -527,15 +764,28 @@ class ArenaLogParser:
             # Check module or payload fields
             if text_or_dict.get("CurrentModule") in (BOT_DRAFT_MODULE, DRAFT_MODULE):
                 return True
-            if "DraftPack" in text_or_dict or "DraftStatus" in text_or_dict:
+            if (
+                "DraftPack" in text_or_dict
+                or "DraftStatus" in text_or_dict
+                or "Courses" in text_or_dict
+                or "PackCards" in text_or_dict
+                or "SelfPack" in text_or_dict
+                or "SelfPick" in text_or_dict
+            ):
                 return True
-            if "Courses" in text_or_dict:
+            if "GrpIds" in text_or_dict and "DraftId" in text_or_dict:
                 return True
             # Inspect nested string payload
-            for k in ("Payload", "payload"):
+            for k in ("Payload", "payload", "request"):
                 sub = text_or_dict.get(k)
                 if isinstance(sub, str) and (
-                    "DraftPack" in sub or "DraftStatus" in sub or "Courses" in sub
+                    "DraftPack" in sub
+                    or "DraftStatus" in sub
+                    or "Courses" in sub
+                    or "PackCards" in sub
+                    or DRAFT_NOTIFY_EVENT in sub
+                    or MAKE_PICK_EVENT in sub
+                    or ("GrpIds" in sub and "DraftId" in sub)
                 ):
                     return True
             return False
@@ -545,8 +795,11 @@ class ArenaLogParser:
             return (
                 DRAFT_STATUS_EVENT in s
                 or GET_COMBINED_REQUEST_EVENT in s
+                or DRAFT_NOTIFY_EVENT in s
+                or MAKE_PICK_EVENT in s
                 or "DraftPack" in s
                 or "DraftStatus" in s
+                or "PackCards" in s
                 or "BotDraft" in s
             )
 
@@ -572,15 +825,161 @@ class ArenaLogParser:
             or ""
         )
 
+        if (
+            event_hint == MAKE_PICK_EVENT
+            or MAKE_PICK_EVENT in method_field
+            or (
+                "DraftId" in decoded
+                and "GrpIds" in decoded
+                and "Pack" in decoded
+                and "Pick" in decoded
+            )
+        ):
+            return self._parse_make_pick(decoded)
+
+        if (
+            event_hint == DRAFT_NOTIFY_EVENT
+            or DRAFT_NOTIFY_EVENT in method_field
+            or ("SelfPack" in decoded and "SelfPick" in decoded)
+        ):
+            return self._parse_draft_notify(decoded)
+
         if GET_COMBINED_REQUEST_EVENT in method_field or "Courses" in decoded:
-            event_type = GET_COMBINED_REQUEST_EVENT
-        elif DRAFT_STATUS_EVENT in method_field or "DraftStatus" in decoded or "DraftPack" in decoded:
-            event_type = DRAFT_STATUS_EVENT
+            return self._parse_combined_request(decoded)
+
+        if (
+            DRAFT_STATUS_EVENT in method_field
+            or "DraftStatus" in decoded
+            or "draftStatus" in decoded
+            or "DraftPack" in decoded
+            or "draftPack" in decoded
+            or "PickedCards" in decoded
+        ):
+            return self._parse_draft_status(decoded, DRAFT_STATUS_EVENT)
+
+        if "PackCards" in decoded:
+            return self._parse_draft_notify(decoded)
 
         if event_type == GET_COMBINED_REQUEST_EVENT:
             return self._parse_combined_request(decoded)
+        return self._parse_draft_status(decoded, event_type)
+
+    def _parse_make_pick(self, data: Dict[str, Any]) -> Optional[DraftState]:
+        """Record a Premier Draft pick from EventPlayerDraftMakePick without emitting a DraftState."""
+        raw_pack = data.get("Pack")
+        raw_pick = data.get("Pick")
+        if (
+            raw_pack is None
+            or raw_pick is None
+            or isinstance(raw_pack, bool)
+            or isinstance(raw_pick, bool)
+            or (isinstance(raw_pack, float) and not raw_pack.is_integer())
+            or (isinstance(raw_pick, float) and not raw_pick.is_integer())
+        ):
+            return None
+        try:
+            pack_number = int(raw_pack)
+            pick_number = int(raw_pick)
+        except (ValueError, TypeError):
+            return None
+        if pack_number < 1 or pick_number < 1:
+            return None
+
+        grp_ids = _to_int_list(data.get("GrpIds"))
+        if not grp_ids:
+            return None
+
+        draft_id = str(data.get("DraftId") or data.get("draftId") or self._active_draft_id or "").strip()
+        pool_key = draft_id or "default"
+        if draft_id:
+            self._active_draft_id = draft_id
+
+        pick_key = (pool_key, pack_number, pick_number)
+        if pick_key in self._seen_picks:
+            return None
+        self._seen_picks.add(pick_key)
+        self._draft_pools.setdefault(pool_key, []).extend(grp_ids)
+        req_id = str(data.get("id") or "").strip()
+        if req_id:
+            self._pending_pick_reqs[req_id] = (pick_key, pool_key, list(grp_ids))
+        return None
+
+    def _handle_make_pick_response(self, req_id: str, resp_data: Dict[str, Any]) -> None:
+        """Rollback a pending EventPlayerDraftMakePick if MTGA reports IsPickSuccessful is False."""
+        pending = self._pending_pick_reqs.pop(req_id, None)
+        if not pending:
+            return
+        if resp_data.get("IsPickSuccessful") is not False:
+            return
+        pick_key, pool_key, appended_ids = pending
+        self._seen_picks.discard(pick_key)
+        pool = self._draft_pools.get(pool_key)
+        if not pool:
+            return
+        if appended_ids and len(appended_ids) <= len(pool) and pool[-len(appended_ids):] == appended_ids:
+            del pool[-len(appended_ids):]
         else:
-            return self._parse_draft_status(decoded, event_type)
+            for gid in reversed(appended_ids):
+                for idx in range(len(pool) - 1, -1, -1):
+                    if pool[idx] == gid:
+                        del pool[idx]
+                        break
+
+    def _parse_draft_notify(self, data: Dict[str, Any]) -> Optional[DraftState]:
+        """Extract draft state from a Premier Draft Draft.Notify payload."""
+        if "PackCards" not in data and not ("SelfPack" in data and "SelfPick" in data):
+            return None
+
+        draft_id = str(data.get("draftId") or data.get("DraftId") or self._active_draft_id or "").strip()
+        pool_key = draft_id or "default"
+        if draft_id:
+            self._active_draft_id = draft_id
+
+        raw_pack = data.get("SelfPack")
+        if raw_pack is None:
+            raw_pack = data.get("PackNumber", data.get("pack_number", 1))
+        try:
+            pack_number = int(raw_pack) if not isinstance(raw_pack, bool) else 1
+        except (ValueError, TypeError):
+            pack_number = 1
+
+        raw_pick = data.get("SelfPick")
+        if raw_pick is None:
+            raw_pick = data.get("PickNumber", data.get("pick_number", 1))
+        try:
+            pick_number = int(raw_pick) if not isinstance(raw_pick, bool) else 1
+        except (ValueError, TypeError):
+            pick_number = 1
+
+        pack_card_ids = _to_int_list(
+            data.get("PackCards") or data.get("packCards") or data.get("DraftPack") or []
+        )
+        if not pack_card_ids:
+            return None
+        drafted_pool = list(self._draft_pools.get(pool_key, []))
+        event_name = (
+            data.get("EventName")
+            or data.get("eventName")
+            or data.get("InternalEventName")
+        )
+
+        resolved_pack_names = self.resolver.resolve_pack_names(pack_card_ids)
+        resolved_pool_names = self.resolver.resolve_pool_names(drafted_pool)
+
+        return DraftState(
+            event_type=DRAFT_NOTIFY_EVENT,
+            pack_number=pack_number,
+            pick_number=pick_number,
+            pack_card_ids=pack_card_ids,
+            drafted_pool=drafted_pool,
+            draft_status="PickNext",
+            event_name=str(event_name) if event_name else None,
+            course_id=draft_id or None,
+            raw_payload=data,
+            resolved_pack_names=resolved_pack_names,
+            resolved_pool_names=resolved_pool_names,
+            indices_are_1_based=True,
+        )
 
     def _parse_draft_status(
         self,
@@ -670,24 +1069,41 @@ class ArenaLogParser:
         courses = data.get("Courses")
         if not courses or not isinstance(courses, list):
             # Fallback if payload is formatted directly as course dict
-            if "DraftPack" in data or "CardPool" in data or "CourseDeck" in data:
+            if "DraftPack" in data or "CardPool" in data:
                 courses = [data]
             else:
                 return None
 
-        # Find draft course (prefer active draft with DraftPack or CardPool)
+        # Find active draft course (exclude Constructed and non-active draft courses)
         target_course: Optional[Dict[str, Any]] = None
+        target_progress: Dict[str, Any] = {}
         for course in courses:
             if not isinstance(course, dict):
                 continue
             ename = str(course.get("InternalEventName") or "").lower()
             mod = str(course.get("CurrentModule") or "").lower()
-            if "draft" in ename or "draft" in mod or "DraftPack" in course or "CardPool" in course:
-                target_course = course
-                break
-
-        if not target_course and courses:
-            target_course = courses[0] if isinstance(courses[0], dict) else None
+            draft_progress = course.get("DraftProgress") if isinstance(course.get("DraftProgress"), dict) else {}
+            has_draft_pack = bool(course.get("DraftPack") or draft_progress.get("DraftPack"))
+            has_explicit_draft_status = bool(course.get("DraftStatus")) and (
+                "draft" in ename or not ename or mod in ("draft", "botdraft", "playerdraft")
+            )
+            is_draft_course = (
+                ("draft" in ename)
+                or (mod in ("draft", "botdraft", "playerdraft"))
+                or has_draft_pack
+                or has_explicit_draft_status
+            )
+            if not is_draft_course:
+                continue
+            draft_status_lower = str(course.get("DraftStatus") or "").strip().lower()
+            if (
+                mod in ("complete", "creatematch", "claimprize", "eventcomplete", "results", "rewards", "deckbuild")
+                or draft_status_lower in ("complete", "completed")
+            ):
+                continue
+            target_course = course
+            target_progress = draft_progress
+            break
 
         if not target_course:
             return None
@@ -696,7 +1112,7 @@ class ArenaLogParser:
         course_id = target_course.get("CourseId")
 
         # Extract pack & pick
-        progress = target_course.get("DraftProgress") or {}
+        progress = target_progress
         raw_pack = (
             target_course.get("PackNumber")
             or progress.get("PackNumber")
@@ -768,6 +1184,35 @@ class ArenaLogParser:
             return None
 
         stripped = line.strip()
+
+        if self._awaiting_pick_response_id is not None:
+            pending_id = self._awaiting_pick_response_id
+            if (
+                stripped.startswith("[UnityCrossThreadLogger]")
+                or stripped.startswith("<==")
+                or stripped.startswith("==>")
+            ):
+                self._awaiting_pick_response_id = None
+            else:
+                resp_decoded = _decode_json_payload(stripped)
+                if isinstance(resp_decoded, dict) and "IsPickSuccessful" in resp_decoded:
+                    self._handle_make_pick_response(pending_id, resp_decoded)
+                    self._awaiting_pick_response_id = None
+                    return None
+                self._awaiting_pick_response_id = None
+
+        if "<==" in stripped and MAKE_PICK_EVENT in stripped:
+            resp_match = _MAKE_PICK_RESP_RE.search(stripped)
+            if resp_match:
+                req_id = resp_match.group(1).strip()
+                trailing = stripped[resp_match.end():].strip()
+                if trailing:
+                    resp_decoded = _decode_json_payload(trailing)
+                    if isinstance(resp_decoded, dict) and "IsPickSuccessful" in resp_decoded:
+                        self._handle_make_pick_response(req_id, resp_decoded)
+                        return None
+                self._awaiting_pick_response_id = req_id
+                return None
 
         # Check UnityCrossThreadLogger prefix
         event_hint: Optional[str] = None

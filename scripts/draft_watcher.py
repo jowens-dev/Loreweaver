@@ -109,7 +109,7 @@ class LiveDraftAssistant:
             name = card.get("name", "Unknown")
             cmc = card.get("cmc", 0.0)
             colors = "".join(card.get("colors") or []) or "C"
-            insights = card.get("insights", [])
+            insights = card.get("micro_insights") or []
             insight_str = f" — \033[90m{insights[0]}\033[0m" if insights else ""
 
             prefix = "\033[1m⭐ #1 PICK:\033[0m " if rank == 1 else f"   #{rank:2d}       "

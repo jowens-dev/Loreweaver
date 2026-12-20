@@ -346,8 +346,55 @@ def calculate_bayesian_archetype_probabilities(
     return {pair: exp_p / total_exp for pair, exp_p in exp_probs.items()}
 
 
-def is_card_splashable(card: dict[str, Any], baseline_score: float) -> bool:
-    """Determine whether an off-color candidate can viably be splashed in a draft deck."""
+def _count_off_color_pips(card: dict[str, Any], arch_set: set[str]) -> Optional[int]:
+    """Count off-color mana pips in a card's mana cost relative to ``arch_set``.
+
+    Returns ``None`` when no braced mana symbols are found, signaling callers to
+    fall back to ``extract_card_colors(card)``.
+    """
+    mana_cost = str(card.get("mana_cost") or "").upper()
+    symbols = re.findall(r"\{([^}]+)\}", mana_cost)
+    if not symbols:
+        return None
+
+    off_color_pips = 0
+    for raw_sym in symbols:
+        sym = raw_sym.strip()
+        if sym in VALID_COLORS:
+            if sym not in arch_set:
+                off_color_pips += 1
+        elif "/" in sym:
+            parts = [p.strip() for p in sym.split("/")]
+            if any(p in arch_set for p in parts):
+                continue
+            if "2" in parts:
+                # Monocolor hybrid like {2/R} can be paid with 2 generic mana
+                continue
+            if any(p in VALID_COLORS for p in parts):
+                off_color_pips += 1
+    return off_color_pips
+
+
+def is_card_splashable(
+    card: dict[str, Any],
+    baseline_score: float,
+    archetype_colors: Optional[set[str]] = None,
+) -> bool:
+    """Determine whether an off-color candidate can viably be splashed in a draft deck.
+
+    Counts off-color mana pips via ``_count_off_color_pips()``:
+    - Single colored pips not in ``archetype_colors`` add 1 off-color pip.
+    - Hybrid/split pips (containing ``/``): payable on-color if any part is in
+      ``archetype_colors`` (0 off-color pips); monocolor hybrid with ``"2"`` is
+      generic-payable (0 off-color pips); otherwise if any part is a valid color
+      (e.g. ``{U/B}`` or Phyrexian ``{R/P}``), adds 1 off-color pip.
+    Cards with more than 1 off-color pip are rejected.
+
+    When ``archetype_colors`` is ``None`` or empty after normalization, evaluates
+    with an empty ``arch_set`` so each non-twobrid hybrid or colored symbol counts
+    as at most 1 colored pip slot (rejecting >1 total colored pip slots).
+    If no braced mana symbols are present, falls back to ``extract_card_colors(card)``.
+    """
     cmc_raw = parse_float_safely(card.get("cmc"))
     cmc = cmc_raw if cmc_raw is not None else 3.0
 
@@ -355,20 +402,25 @@ def is_card_splashable(card: dict[str, Any], baseline_score: float) -> bool:
     if cmc < 3.0:
         return False
 
-    mana_cost = str(card.get("mana_cost") or "").upper()
-    pip_counts = count_colored_pips(mana_cost)
-
-    # A card requiring multiple distinct off-colors cannot be splashed in a 2-color limited deck
-    if len(pip_counts) > 1 and sum(pip_counts.values()) > 1:
+    # Only splash high-impact cards or bombs (also rejects NaN)
+    if not (baseline_score >= 30.0):
         return False
 
-    # Cards requiring double or triple off-color pips cannot be reliably splashed
-    max_colored_pips = max(pip_counts.values()) if pip_counts else 0
-    if max_colored_pips > 1:
-        return False
+    arch_set: set[str] = (
+        {
+            c.strip().upper()
+            for c in archetype_colors
+            if isinstance(c, str) and c.strip().upper() in VALID_COLORS
+        }
+        if archetype_colors
+        else set()
+    )
 
-    # Only splash high-impact cards or bombs
-    if baseline_score < 30.0:
+    off_color_pips = _count_off_color_pips(card, arch_set)
+    if off_color_pips is None:
+        if len(extract_card_colors(card) - arch_set) > 1:
+            return False
+    elif off_color_pips > 1:
         return False
 
     return True
@@ -394,8 +446,6 @@ def calculate_color_commitment_weight(
         insights.append("Colorless flexibility (fits all archetypes)")
         return 1.0, insights
 
-    splashable = is_card_splashable(candidate, baseline_score)
-
     # Evaluate compatibility with each archetype
     weighted_fit = 0.0
     top_archetypes = sorted(archetype_probs.items(), key=lambda kv: kv[1], reverse=True)
@@ -406,7 +456,10 @@ def calculate_color_commitment_weight(
         if card_colors.issubset(pair_colors):
             fit = 1.12 if len(card_colors) == 2 else 1.02
         else:
-            if splashable:
+            off_pips = _count_off_color_pips(candidate, pair_colors)
+            if off_pips == 0:
+                fit = 1.02  # Hybrid/twobrid castable on-color
+            elif is_card_splashable(candidate, baseline_score, archetype_colors=pair_colors):
                 fit = 0.45  # Viable splash
             else:
                 fit = 0.10  # Harsh uncastable off-color penalty
@@ -427,14 +480,24 @@ def calculate_color_commitment_weight(
     weight = max(0.10, min(1.15, weight))
 
     # Insights generation
-    is_on_primary = card_colors.issubset(ARCHETYPE_COLOR_SETS[best_archetype])
+    best_colors = ARCHETYPE_COLOR_SETS[best_archetype]
+    is_on_primary = card_colors.issubset(best_colors)
+    best_off_pips = _count_off_color_pips(candidate, best_colors)
+    is_castable_on_primary = is_on_primary or (best_off_pips == 0)
     arch_label = ARCHETYPE_NAMES.get(best_archetype, best_archetype)
 
-    if is_on_primary and best_prob > 0.30:
+    if is_castable_on_primary and best_prob > 0.30:
         insights.append(f"Primary archetype fit: {arch_label} ({best_archetype}: {best_prob*100:.0f}% confidence)")
-    elif not is_on_primary and splashable and pack_num >= 2:
-        insights.append("Viable splash candidate (single colored pip)")
-    elif not is_on_primary and pack_num >= 2:
+    elif (
+        not is_castable_on_primary
+        and is_card_splashable(candidate, baseline_score, archetype_colors=best_colors)
+        and pack_num >= 2
+    ):
+        if best_off_pips == 1:
+            insights.append("Viable splash candidate (single off-color pip)")
+        else:
+            insights.append("Viable splash candidate")
+    elif not is_castable_on_primary and pack_num >= 2:
         insights.append(f"Off-color in {arch_label} ({best_archetype})")
 
     return round(weight, 3), insights
