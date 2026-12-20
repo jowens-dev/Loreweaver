@@ -8,6 +8,15 @@ import CreatorLinkHub from './components/CreatorLinkHub';
 import CommanderAutocomplete from './components/CommanderAutocomplete';
 import CardTooltip from './components/CardTooltip';
 import SupportModal from './components/SupportModal';
+import {
+  exportToMoxfield,
+  exportToArchidekt,
+  exportToMtgo,
+  exportToText,
+  exportToCsv,
+  exportToTcgplayer,
+  exportToManaPool
+} from './utils/deckExport';
 const getApiBaseUrl = () => {
   if (import.meta.env.VITE_API_URL) return import.meta.env.VITE_API_URL;
   if (typeof window !== 'undefined' && window.location.hostname === 'localhost') {
@@ -376,37 +385,168 @@ function App() {
   };
 
   const handleSwapCard = (cutCard, replacementCard) => {
-    if (!cutCard || !replacementCard) return;
+    const replacementName = typeof replacementCard === 'string' ? replacementCard : replacementCard?.name;
+    if (!cutCard || !replacementName) return;
+
+    const cutLower = cutCard.toLowerCase();
     const escaped = cutCard.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
     const regex = new RegExp(`(^|\\n)(\\d+x?\\s+)?${escaped}(\\r?$)`, 'mi');
-    const nextDecklist = decklist.replace(regex, `$1$2${replacementCard}`);
-    setDecklist(nextDecklist);
+    const nextDecklist = decklist.replace(regex, (_m, p1, p2 = '') => `${p1}${p2}${replacementName}`);
 
+    if (activeWovenDeck) {
+      const commanderNames = new Set();
+      if (activeWovenDeck.commander?.name) {
+        commanderNames.add(activeWovenDeck.commander.name.toLowerCase());
+      } else if (typeof activeWovenDeck.commander === 'string') {
+        commanderNames.add(activeWovenDeck.commander.toLowerCase());
+      }
+      if (Array.isArray(activeWovenDeck.commanders)) {
+        for (const cmd of activeWovenDeck.commanders) {
+          if (cmd?.name) commanderNames.add(cmd.name.toLowerCase());
+        }
+      }
+      if (Array.isArray(activeWovenDeck.categories?.commander)) {
+        for (const cmd of activeWovenDeck.categories.commander) {
+          if (cmd?.name) commanderNames.add(cmd.name.toLowerCase());
+        }
+      }
+      if (commanderNames.has(cutLower)) {
+        return;
+      }
+
+      const updatedCategories = { ...(activeWovenDeck.categories || {}) };
+      const isObjReplacement = typeof replacementCard === 'object' && replacementCard !== null;
+      let replaced = false;
+
+      for (const [catKey, cards] of Object.entries(updatedCategories)) {
+        if (catKey === 'commander' || !Array.isArray(cards)) continue;
+        const idx = cards.findIndex(c => c?.name?.toLowerCase() === cutLower);
+        if (idx !== -1) {
+          const updatedList = [...cards];
+          updatedList[idx] = isObjReplacement
+            ? {
+                name: replacementName,
+                cmc: typeof replacementCard.cmc === 'number' && Number.isFinite(replacementCard.cmc) ? replacementCard.cmc : null,
+                price: typeof replacementCard.price === 'number' && Number.isFinite(replacementCard.price) ? replacementCard.price : null,
+                type_line: replacementCard.type_line || '',
+                mana_cost: replacementCard.mana_cost || '',
+                oracle_text: replacementCard.oracle_text || '',
+                colors: Array.isArray(replacementCard.colors) ? replacementCard.colors : [],
+                color_identity: Array.isArray(replacementCard.color_identity) ? replacementCard.color_identity : [],
+                image_url: replacementCard.image_url ?? null,
+                mana_pool_url: replacementCard.mana_pool_url ?? null
+              }
+            : {
+                name: replacementName,
+                cmc: null,
+                price: null,
+                type_line: '',
+                mana_cost: '',
+                oracle_text: '',
+                colors: [],
+                color_identity: [],
+                image_url: null,
+                mana_pool_url: null
+              };
+          updatedCategories[catKey] = updatedList;
+          replaced = true;
+          break;
+        }
+      }
+
+      if (!replaced) {
+        return;
+      }
+
+      const nonlandCards = [];
+      let totalDeckPrice = 0;
+      for (const [catName, cards] of Object.entries(updatedCategories)) {
+        if (!Array.isArray(cards)) continue;
+        for (const c of cards) {
+          const cPrice = typeof c?.price === 'number' && c.price < 990 ? c.price : 0.25;
+          totalDeckPrice += cPrice;
+          if (catName === 'commander' || catName === 'lands') continue;
+          const typeLine = (c?.type_line || '').toLowerCase();
+          if (!typeLine.includes('land')) {
+            nonlandCards.push(c);
+          }
+        }
+      }
+      totalDeckPrice = Number(totalDeckPrice.toFixed(2));
+
+      const nonlandWithCmc = nonlandCards.filter((c) => typeof c?.cmc === 'number' && Number.isFinite(c.cmc));
+      const avgCmc = nonlandWithCmc.length > 0
+        ? Number((nonlandWithCmc.reduce((sum, c) => sum + c.cmc, 0) / nonlandWithCmc.length).toFixed(2))
+        : 0;
+
+      const manaCurve = { "0": 0, "1": 0, "2": 0, "3": 0, "4": 0, "5": 0, "6+": 0 };
+      for (const c of nonlandWithCmc) {
+        const cmcVal = Math.floor(c.cmc);
+        if (cmcVal >= 6) manaCurve["6+"] += 1;
+        else if (cmcVal >= 0) manaCurve[String(cmcVal)] += 1;
+      }
+
+      const updatedStats = {
+        ...activeWovenDeck.stats,
+        avg_cmc: avgCmc,
+        total_price: totalDeckPrice,
+        total_price_usd: totalDeckPrice,
+        mana_curve: manaCurve,
+        roles: {
+          ...activeWovenDeck.stats?.roles,
+          lands: (updatedCategories.lands || []).length,
+          ramp: (updatedCategories.ramp || []).length,
+          draw: (updatedCategories.draw || []).length,
+          removal: (updatedCategories.removal || []).length,
+          win_con: (updatedCategories.win_con || []).length,
+          synergy: (updatedCategories.synergy || []).length
+        }
+      };
+
+      const deckForExport = {
+        ...activeWovenDeck,
+        categories: updatedCategories,
+        stats: updatedStats,
+        decklist_text: ''
+      };
+
+      const updatedExports = {
+        moxfield: exportToMoxfield(deckForExport),
+        archidekt: exportToArchidekt(deckForExport),
+        mtgo: exportToMtgo(deckForExport),
+        text: exportToText(deckForExport),
+        csv: exportToCsv(deckForExport),
+        tcgplayer: exportToTcgplayer(deckForExport),
+        manapool: exportToManaPool(deckForExport)
+      };
+
+      const syncedDecklistText = updatedExports.text || nextDecklist;
+      setDecklist(syncedDecklistText);
+
+      if (backendAnalysis?.cuts) {
+        setBackendAnalysis({
+          ...backendAnalysis,
+          cuts: backendAnalysis.cuts.filter((c) => c.card !== cutCard),
+          protected_pillars: [...(backendAnalysis.protected_pillars || []), replacementName]
+        });
+      }
+
+      setActiveWovenDeck({
+        ...activeWovenDeck,
+        categories: updatedCategories,
+        stats: updatedStats,
+        exports: updatedExports,
+        decklist_text: syncedDecklistText
+      });
+      return;
+    }
+
+    setDecklist(nextDecklist);
     if (backendAnalysis?.cuts) {
       setBackendAnalysis({
         ...backendAnalysis,
         cuts: backendAnalysis.cuts.filter((c) => c.card !== cutCard),
-        protected_pillars: [...(backendAnalysis.protected_pillars || []), replacementCard]
-      });
-    }
-
-    if (activeWovenDeck) {
-      const updatedCategories = { ...(activeWovenDeck.categories || {}) };
-      for (const [catKey, cards] of Object.entries(updatedCategories)) {
-        if (Array.isArray(cards)) {
-          const idx = cards.findIndex(c => c?.name?.toLowerCase() === cutCard.toLowerCase());
-          if (idx !== -1) {
-            const updatedList = [...cards];
-            updatedList[idx] = { ...cards[idx], name: replacementCard, image_url: null };
-            updatedCategories[catKey] = updatedList;
-            break;
-          }
-        }
-      }
-      setActiveWovenDeck({
-        ...activeWovenDeck,
-        decklist_text: nextDecklist,
-        categories: updatedCategories
+        protected_pillars: [...(backendAnalysis.protected_pillars || []), replacementName]
       });
     }
   };

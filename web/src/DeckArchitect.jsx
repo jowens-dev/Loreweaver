@@ -10,6 +10,7 @@ import CardSwapModal from './components/CardSwapModal';
 import CardTooltip from './components/CardTooltip';
 import { 
   exportToMoxfield, 
+  exportToTcgplayer,
   exportToManaPool,
   exportToArchidekt, 
   exportToMtgo, 
@@ -116,21 +117,26 @@ export default function DeckArchitect({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [deckResult, setDeckResultState] = useState(activeDeckResult || null);
+  const deckResultRef = useRef(deckResult);
 
   useEffect(() => {
-    if (activeDeckResult) {
+    deckResultRef.current = deckResult;
+  }, [deckResult]);
+
+  useEffect(() => {
+    if (activeDeckResult !== undefined) {
+      deckResultRef.current = activeDeckResult;
       setDeckResultState(activeDeckResult);
     }
   }, [activeDeckResult]);
 
   const setDeckResult = useCallback((nextValOrFn) => {
-    setDeckResultState((prev) => {
-      const next = typeof nextValOrFn === 'function' ? nextValOrFn(prev) : nextValOrFn;
-      if (onDeckChange) {
-        onDeckChange(next);
-      }
-      return next;
-    });
+    const next = typeof nextValOrFn === 'function' ? nextValOrFn(deckResultRef.current) : nextValOrFn;
+    deckResultRef.current = next;
+    setDeckResultState(next);
+    if (onDeckChange) {
+      onDeckChange(next);
+    }
   }, [onDeckChange]);
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
@@ -173,9 +179,10 @@ export default function DeckArchitect({
   };
 
   const handleConfirmCardSwap = (oldCard, newCard, role) => {
-    if (!deckResult || !oldCard || !newCard) return;
+    const currentDeck = deckResultRef.current;
+    if (!currentDeck || !oldCard || !newCard) return;
 
-    const updatedCategories = { ...deckResult.categories };
+    const updatedCategories = { ...currentDeck.categories };
     const roleKey = normalizeRoleKey(role);
     const roleCards = [...(updatedCategories[roleKey] || [])];
 
@@ -187,7 +194,7 @@ export default function DeckArchitect({
 
     // Find first occurrence of oldCard in target role
     const replaceIdx = roleCards.findIndex(
-      (c) => c.name.toLowerCase() === oldCard.name.toLowerCase()
+      (c) => c?.name?.toLowerCase() === oldCard.name.toLowerCase()
     );
 
     if (replaceIdx !== -1) {
@@ -198,7 +205,7 @@ export default function DeckArchitect({
       let replacedFallback = false;
       for (const [catKey, catList] of Object.entries(updatedCategories)) {
         if (catKey === 'commander' || !Array.isArray(catList)) continue;
-        const idx = catList.findIndex((c) => c.name.toLowerCase() === oldCard.name.toLowerCase());
+        const idx = catList.findIndex((c) => c?.name?.toLowerCase() === oldCard.name.toLowerCase());
         if (idx !== -1) {
           const nextCatList = [...catList];
           nextCatList[idx] = normalizedNewCard;
@@ -219,10 +226,10 @@ export default function DeckArchitect({
     for (const [catName, cards] of Object.entries(updatedCategories)) {
       if (!Array.isArray(cards)) continue;
       for (const c of cards) {
-        const cPrice = typeof c.price === 'number' && c.price < 990 ? c.price : 0.25;
+        const cPrice = typeof c?.price === 'number' && c.price < 990 ? c.price : 0.25;
         totalDeckPrice += cPrice;
         if (catName === 'commander' || catName === 'lands') continue;
-        const typeLine = (c.type_line || '').toLowerCase();
+        const typeLine = (c?.type_line || '').toLowerCase();
         if (!typeLine.includes('land')) {
           nonlandCards.push(c);
         }
@@ -231,24 +238,24 @@ export default function DeckArchitect({
     totalDeckPrice = Number(totalDeckPrice.toFixed(2));
 
     const avgCmc = nonlandCards.length > 0
-      ? Number((nonlandCards.reduce((sum, c) => sum + (Number(c.cmc) || 0), 0) / nonlandCards.length).toFixed(2))
+      ? Number((nonlandCards.reduce((sum, c) => sum + (Number(c?.cmc) || 0), 0) / nonlandCards.length).toFixed(2))
       : 0;
 
     const manaCurve = { "0": 0, "1": 0, "2": 0, "3": 0, "4": 0, "5": 0, "6+": 0 };
     for (const c of nonlandCards) {
-      const cmcVal = Math.floor(Number(c.cmc) || 0);
+      const cmcVal = Math.floor(Number(c?.cmc) || 0);
       if (cmcVal >= 6) manaCurve["6+"] += 1;
       else if (cmcVal >= 0) manaCurve[String(cmcVal)] += 1;
     }
 
     const updatedStats = {
-      ...deckResult.stats,
+      ...currentDeck.stats,
       avg_cmc: avgCmc,
       total_price: totalDeckPrice,
       total_price_usd: totalDeckPrice,
       mana_curve: manaCurve,
       roles: {
-        ...deckResult.stats?.roles,
+        ...currentDeck.stats?.roles,
         lands: (updatedCategories.lands || []).length,
         ramp: (updatedCategories.ramp || []).length,
         draw: (updatedCategories.draw || []).length,
@@ -259,9 +266,10 @@ export default function DeckArchitect({
     };
 
     const updatedDeck = {
-      ...deckResult,
+      ...currentDeck,
       categories: updatedCategories,
-      stats: updatedStats
+      stats: updatedStats,
+      decklist_text: ''
     };
 
     // Re-generate all platform export strings
@@ -270,7 +278,9 @@ export default function DeckArchitect({
       archidekt: exportToArchidekt(updatedDeck),
       mtgo: exportToMtgo(updatedDeck),
       text: exportToText(updatedDeck),
-      csv: exportToCsv(updatedDeck)
+      csv: exportToCsv(updatedDeck),
+      tcgplayer: exportToTcgplayer(updatedDeck),
+      manapool: exportToManaPool(updatedDeck)
     };
     updatedDeck.exports = updatedExports;
     updatedDeck.decklist_text = updatedExports.text;

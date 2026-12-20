@@ -58,6 +58,10 @@ jobs:
         working-directory: web
         run: npm run lint
 
+      - name: Run Frontend Unit Tests
+        working-directory: web
+        run: npm test
+
       - name: Verify Production Build
         working-directory: web
         run: npm run build
