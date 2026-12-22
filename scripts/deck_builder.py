@@ -22,10 +22,18 @@ try:
     from scripts import deck_exporter
     from scripts.pricing_engine import (
         calculate_composite_score,
+        calculate_price_penalty,
+        calculate_spice_bonus,
         get_bulk_prices,
         get_card_price,
         get_manapool_affiliate_url,
         DEFAULT_SENTINEL_PRICE
+    )
+    from scripts.synergy_engine import (
+        compile_card_vector,
+        evaluate_pairwise_synergy,
+        score_commander_payoff_alignment,
+        is_spell_redirect_search_commander,
     )
 except ImportError:
     import db
@@ -34,10 +42,18 @@ except ImportError:
     import deck_exporter
     from pricing_engine import (
         calculate_composite_score,
+        calculate_price_penalty,
+        calculate_spice_bonus,
         get_bulk_prices,
         get_card_price,
         get_manapool_affiliate_url,
         DEFAULT_SENTINEL_PRICE
+    )
+    from synergy_engine import (
+        compile_card_vector,
+        evaluate_pairwise_synergy,
+        score_commander_payoff_alignment,
+        is_spell_redirect_search_commander,
     )
 
 # --- COLOR & ALIAS DICTIONARIES ---
@@ -215,7 +231,8 @@ NO_STAX_CARDS = {
     "rule of law", "archon of emeria", "deafening silence", "drannith magistrate",
     "knowledge pool", "possibility storm", "damping sphere", "collector ouphe",
     "null rod", "stony silence", "rest in peace", "cursed totem", "chalice of the void",
-    "lodestone golem", "sphere of resistance", "thorn of amethyst"
+    "lodestone golem", "sphere of resistance", "thorn of amethyst",
+    "god-pharaoh's statue", "nullstone gargoyle", "planar chaos"
 }
 
 FETCHLANDS = {
@@ -339,15 +356,19 @@ def is_card_excluded(
         if name_lower in EXPENSIVE_RESERVED_LIST:
             return True
 
-    if price_usd is not None and price_usd != DEFAULT_SENTINEL_PRICE:
-        if budget in {"ultra_budget", "budget"}:
-            max_card_price = BUDGET_CARD_PRICE_CAPS.get(budget, 1_000_000.0)
-        elif budget == "moderate" and bracket <= 3:
-            max_card_price = BUDGET_CARD_PRICE_CAPS["moderate"]
+    if price_usd is not None:
+        if price_usd == DEFAULT_SENTINEL_PRICE:
+            if budget in {"ultra_budget", "budget"}:
+                return True
         else:
-            max_card_price = 1_000_000.0
-        if float(price_usd) > max_card_price:
-            return True
+            if budget in {"ultra_budget", "budget"}:
+                max_card_price = BUDGET_CARD_PRICE_CAPS.get(budget, 1_000_000.0)
+            elif budget == "moderate" and bracket <= 3:
+                max_card_price = BUDGET_CARD_PRICE_CAPS["moderate"]
+            else:
+                max_card_price = 1_000_000.0
+            if float(price_usd) > max_card_price:
+                return True
 
     return False
 
@@ -912,15 +933,249 @@ def classify_card_role(card: dict[str, Any]) -> set[str]:
     return roles
 
 
+# Softened Weave Deck price drag beta (keeps hard per-card caps + total budget guard while
+# preventing $1-$6 archetype payoffs from being crushed 5x by $0.15 fodder)
+WEAVE_BUDGET_BETA_MAP: dict[str, float] = {
+    "ultra_budget": 2.0,
+    "budget": 1.35,
+    "moderate": 1.0,
+    "unlimited": 0.0,
+}
+
+# Proven format-legal archetype payoff staples (ordered by mechanical impact)
+ARCHETYPE_PAYOFF_STAPLES: dict[str, list[str]] = {
+    "spell_redirect_search": [
+        "Possibility Storm",
+        "Blood Funnel",
+        "Planar Chaos",
+        "Nullstone Gargoyle",
+        "Ice Cave",
+        "Praetor's Grasp",
+        "Thada Adel, Acquisitor",
+        "Gonti, Lord of Luxury",
+    ],
+    "death_triggers": [
+        "Blood Artist",
+        "Zulaport Cutthroat",
+        "Bastion of Remembrance",
+        "Mayhem Devil",
+        "Syr Konrad, the Grim",
+        "Pitiless Plunderer",
+        "Falkenrath Noble",
+        "Vindictive Vampire",
+        "Poison-Tip Archer",
+        "Judith, the Scourge Diva",
+        "Mirkwood Bats",
+        "Grim Haruspex",
+        "Midnight Reaper",
+        "Harvester of Souls",
+    ],
+    "discard_payoff": [
+        "Waste Not",
+        "Liliana's Caress",
+        "Megrim",
+        "Raiders' Wake",
+        "Fell Specter",
+        "Archfiend of Ifnir",
+        "Sangromancer",
+        "Faith of the Devoted",
+        "Geth's Grimoire",
+        "Bone Miser",
+        "Tinybones, Trinket Thief",
+    ],
+    "hellbent_madness": [
+        "Containment Construct",
+        "Conspiracy Theorist",
+        "Bag of Holding",
+        "Currency Converter",
+        "Glint-Horn Buccaneer",
+        "Fiery Temper",
+        "Anje's Ravager",
+        "Grafted Skullcap",
+        "Avaricious Dragon",
+        "Squee, Goblin Nabob",
+        "Library of Leng",
+    ],
+    "counters_plus": [
+        "Hardened Scales",
+        "Branching Evolution",
+        "Kami of Whispered Hopes",
+        "Winding Constrictor",
+        "Ozolith, the Shattered Spire",
+        "Rhythm of the Wild",
+        "Inspiring Call",
+        "Doubling Season",
+        "The Ozolith",
+    ],
+    "mass_reanimation": [
+        "Living Death",
+        "Patriarch's Bidding",
+        "Victimize",
+        "Reanimate",
+        "Rise of the Dark Realms",
+        "Twilight's Call",
+        "Haunting Voyage",
+        "Dread Return",
+        "Unburial Rites",
+    ],
+    "hand_size": [
+        "Psychosis Crawler",
+        "Body of Knowledge",
+        "Sturmgeist",
+        "Empyrial Plate",
+        "Wizard Class",
+        "Chasm Skulker",
+        "Proft's Eidetic Memory",
+        "Ivory Tower",
+        "Venser's Journal",
+        "Well of Lost Dreams",
+    ],
+    "lifegain": [
+        "Soul Warden",
+        "Well of Lost Dreams",
+        "Drogskol Reaver",
+        "Vito, Thorn of the Dusk Rose",
+        "Sanguine Bond",
+        "Aetherflux Reservoir",
+        "Ivory Tower",
+    ],
+    "token_payoff": [
+        "Warstorm Surge",
+        "Overwhelming Stampede",
+        "Beastmaster Ascension",
+        "Shamanic Revelation",
+        "Bower Passage",
+        "Gaea's Anthem",
+        "Sylvan Anthem",
+        "Mirkwood Bats",
+        "Bastion of Remembrance",
+        "Parallel Lives",
+    ],
+    "group_slug_bleed": [
+        "Sanctum of Stone Fangs",
+        "Creeping Bloodsucker",
+        "Night Market Lookout",
+        "Vicious Rumors",
+        "God-Pharaoh's Statue",
+        "Forsaken Monument",
+        "Wurmcoil Engine",
+    ],
+}
+
+ARCHETYPE_FLOOR_MIN: dict[str, int] = {
+    "spell_redirect_search": 4,
+    "death_triggers": 4,
+    "discard_payoff": 3,
+    "hellbent_madness": 4,
+    "counters_plus": 3,
+    "mass_reanimation": 3,
+    "hand_size": 3,
+    "lifegain": 2,
+    "token_payoff": 3,
+    "group_slug_bleed": 3,
+}
+
+
+def detect_commander_archetypes(
+    commander: dict[str, Any],
+    cmd_vec: Any = None,
+    prompt_tokens: set[str] | None = None,
+    intents: dict[str, Any] | None = None
+) -> list[str]:
+    """Deterministically detect core mechanical archetypes from commander rules text and CardVector."""
+    if cmd_vec is None:
+        cmd_vec = compile_card_vector(commander)
+    cmd_text = f"{commander.get('name', '')} {commander.get('oracle_text', '')}".lower()
+    pt = prompt_tokens or set()
+    archetypes: list[str] = []
+
+    if is_spell_redirect_search_commander(cmd_vec):
+        archetypes.append("spell_redirect_search")
+
+    if (
+        "creature_dies" in cmd_vec.inputs
+        or "creature_dies" in cmd_vec.outputs
+        or " dies" in cmd_text
+        or "sacrifice a creature" in cmd_text
+        or "sacrifice another creature" in cmd_text
+        or "sacrifice a spirit" in cmd_text
+        or (intents and intents.get("is_sacrifice"))
+        or "aristocrats" in pt
+    ):
+        archetypes.append("death_triggers")
+
+    if "discard a card with mana value" not in cmd_text and (
+        "card_discard" in cmd_vec.inputs
+        or "card_discard" in cmd_vec.outputs
+        or "more cards in hand than each opponent" in cmd_text
+        or "one or fewer cards in hand" in cmd_text
+        or bool(re.search(r"\bdiscards?\b", cmd_text))
+    ):
+        archetypes.append("discard_payoff")
+
+    if (
+        "one or fewer cards in hand" in cmd_text
+        or "no cards in hand" in cmd_text
+        or "hellbent" in cmd_text
+        or "discard a card:" in cmd_text
+        or "madness" in pt
+    ):
+        archetypes.append("hellbent_madness")
+
+    if (
+        "+1/+1 counter" in cmd_text
+        or (intents and intents.get("is_counters"))
+    ):
+        archetypes.append("counters_plus")
+
+    if (
+        ("graveyard" in cmd_text and ("spirit" in cmd_text or "creature card" in cmd_text))
+        or "reanimate" in pt
+        or "reanimator" in pt
+    ):
+        archetypes.append("mass_reanimation")
+
+    if (
+        "cards in your hand" in cmd_text
+        or "more cards in hand" in cmd_text
+        or "hand size" in cmd_text
+    ):
+        archetypes.append("hand_size")
+
+    if (
+        "whenever you gain life" in cmd_text
+        or ("you gain" in cmd_text and "life" in cmd_text)
+    ):
+        archetypes.append("lifegain")
+
+    if (
+        "token_created" in cmd_vec.outputs
+        or ("token" in cmd_text and "create" in cmd_text)
+        or (intents and intents.get("is_tokens"))
+    ):
+        archetypes.append("token_payoff")
+
+    if (
+        "lost life this turn" in cmd_text
+        or "belbe" in cmd_text
+        or ("adds {c}{c}" in cmd_text and "opponent" in cmd_text)
+    ):
+        archetypes.append("group_slug_bleed")
+
+    return archetypes
+
+
 def score_synergy(
     card: dict[str, Any],
     commander: dict[str, Any],
     prompt_tokens: set[str],
     win_con: str,
     bracket: int,
-    intents: dict[str, Any] | None = None
+    intents: dict[str, Any] | None = None,
+    cmd_vec: Any = None,
+    archetypes: list[str] | None = None
 ) -> float:
-    """Calculate objective synergy score between a card and the commander/theme."""
+    """Calculate objective synergy score combining directional trigger->payoff vectors and role rules."""
     name = card["name"].lower()
     oracle = card.get("oracle_text", "").lower()
     type_line = card.get("type_line", "").lower()
@@ -931,7 +1186,29 @@ def score_synergy(
     cmd_subtypes = [s.lower() for s in commander.get("subtypes", [])]
     cmc = card.get("cmc", 3.0)
 
+    if cmd_vec is None:
+        cmd_vec = compile_card_vector(commander)
+    cand_vec = compile_card_vector(card)
+    if archetypes is None:
+        archetypes = detect_commander_archetypes(commander, cmd_vec=cmd_vec, prompt_tokens=prompt_tokens, intents=intents)
+
     score = 0.0
+
+    # Directional mechanical synergy engine score (capped so staples & niche payoffs remain calibrated)
+    # In Bracket 5 (cEDH), keep scoring lean and curve-first so high-CMC casual engines don't inflate avg CMC.
+    if bracket < 5:
+        pair_score, _, is_loop = evaluate_pairwise_synergy(cand_vec, cmd_vec, is_commander=True)
+        if pair_score > 0.0:
+            score += min(200.0, pair_score * 0.65)
+        if is_loop:
+            score += 25.0
+
+        # Boost proven archetype payoff staples directly so they outrank generic fodder
+        for arch in archetypes:
+            arch_list = [s.lower() for s in ARCHETYPE_PAYOFF_STAPLES.get(arch, [])]
+            if name in arch_list:
+                pos = arch_list.index(name)
+                score += max(45.0, 95.0 - pos * 5.0)
 
     # 0. Planeswalker Theme & Multi-Activation Engine
     is_pw_theme = (intents.get("is_planeswalker_theme") if intents else ("planeswalker" in prompt_tokens or "superfriends" in prompt_tokens))
@@ -1033,19 +1310,19 @@ def score_synergy(
         if "magecraft" in oracle or "whenever you cast an instant or sorcery" in oracle or "copy" in oracle:
             score += 40.0
 
-    # 6. +1/+1 Counters / Proliferate
-    if "+1/+1 counter" in cmd_text or "proliferate" in cmd_text or "counters" in prompt_tokens:
-        if "+1/+1 counter" in oracle:
-            score += 30.0
-        if "proliferate" in oracle or "doubling season" in oracle or "hardened scales" in oracle:
-            score += 40.0
+    # 6. +1/+1 Counters / Proliferate (uses directional payoff_on_counter tag instead of self-name string check)
+    if "counters_plus" in archetypes:
+        if "payoff_on_counter" in cand_vec.tags:
+            score += 55.0
+        elif "+1/+1 counter" in oracle:
+            score += 25.0
 
-    # 7. Tokens / Go-Wide
-    if ("token" in cmd_text and "create" in cmd_text) or "token" in prompt_tokens:
-        if "create" in oracle and "token" in oracle:
-            score += 30.0
-        if "populate" in oracle or "doubling season" in oracle or "parallel lives" in oracle or "anointed procession" in oracle:
-            score += 40.0
+    # 7. Tokens / Go-Wide (uses directional payoff_on_tokens tag)
+    if "token_payoff" in archetypes:
+        if "payoff_on_tokens" in cand_vec.tags:
+            score += 50.0
+        elif "create" in oracle and "token" in oracle:
+            score += 25.0
 
     # 8. Landfall / Mass Lands
     if "land enters" in cmd_text or "additional land" in cmd_text or "landfall" in cmd_text or "landfall" in prompt_tokens:
@@ -1054,19 +1331,33 @@ def score_synergy(
         if "play an additional land" in oracle or "search your library for a land" in oracle:
             score += 30.0
 
-    # 9. Sacrifice / Aristocrats
-    if "sacrifice" in cmd_text or "dies" in cmd_text or "dying" in cmd_text or "aristocrats" in prompt_tokens:
-        if "sacrifice" in oracle:
-            score += 25.0
-        if "dies" in oracle or "dying" in oracle or "whenever another creature dies" in oracle:
-            score += 35.0
+    # 9. Sacrifice / Aristocrats — prioritize directional death payoffs over sacrifice-as-a-cost fodder
+    if "death_triggers" in archetypes:
+        if "payoff_on_death" in cand_vec.tags:
+            score += 60.0
+        elif "dies" in oracle or "dying" in oracle:
+            score += 20.0
+        elif "sacrifice" in oracle:
+            score += 10.0
 
     # 10. Graveyard / Reanimation
-    if "graveyard" in cmd_text or "reanimate" in prompt_tokens:
-        if "return" in oracle and "graveyard" in oracle:
-            score += 30.0
-        if "reanimate" in oracle or "from your graveyard" in oracle:
-            score += 35.0
+    if "mass_reanimation" in archetypes or "graveyard" in cmd_text or "reanimate" in prompt_tokens:
+        if "mass_reanimation" in cand_vec.tags:
+            score += 60.0
+        elif "return" in oracle and "graveyard" in oracle:
+            score += 25.0
+        elif "from your graveyard" in oracle:
+            score += 18.0
+
+    # 10b. Discard / Hellbent / Madness / Hand-size / Lifegain directional boosts
+    if "discard_payoff" in archetypes and "payoff_on_discard" in cand_vec.tags:
+        score += 55.0
+    if "hellbent_madness" in archetypes and "payoff_on_hellbent" in cand_vec.tags:
+        score += 55.0
+    if "hand_size" in archetypes and "payoff_on_hand_size" in cand_vec.tags:
+        score += 45.0
+    if "lifegain" in archetypes and "payoff_on_lifegain" in cand_vec.tags:
+        score += 45.0
 
     # 11. Artifacts / Equipment / Voltron
     if ("artifact" in cmd_text or "equipment" in cmd_text) or win_con == "voltron":
@@ -1107,7 +1398,7 @@ def score_synergy(
         elif cmc == 2:
             score += 4.0
         else:
-            score -= (cmc - 2) * 8.0
+            score -= (cmc - 2) * 18.0
     elif bracket == 4:
         if cmc <= 2:
             score += 6.0
@@ -1129,13 +1420,16 @@ def assemble_lands(
     budget: str = "moderate",
     house_rules: set[str] | None = None,
     custom_bans: set[str] | None = None,
-    intents: dict[str, Any] | None = None
+    intents: dict[str, Any] | None = None,
+    remaining_budget: float | None = None
 ) -> list[dict[str, Any]]:
     """Assemble a balanced, legal land base with staples, dual lands, and pip-proportional basics."""
     lands: list[dict[str, Any]] = []
     used_names: set[str] = set()
+    spent_land_budget = 0.0
 
     def try_add(card_name: str) -> bool:
+        nonlocal spent_land_budget
         if card_name.lower() in used_names:
             return False
         card_price = get_card_price(conn, card_name)
@@ -1148,11 +1442,18 @@ def assemble_lands(
             price_usd=card_price,
         ):
             return False
+        eff_p = 0.25 if card_price == DEFAULT_SENTINEL_PRICE else float(card_price)
+        if remaining_budget is not None:
+            # Reserve $0.10 per still-unfilled land slot so basics always fit within budget
+            slots_left_after = max(0, target_lands - len(lands) - 1)
+            if spent_land_budget + eff_p + (slots_left_after * 0.10) > remaining_budget:
+                return False
         c = db.get_card_by_name(conn, card_name)
         if c and set(c["color_identity"]).issubset(allowed_colors):
             c["price"] = card_price
             lands.append(c)
             used_names.add(card_name.lower())
+            spent_land_budget += eff_p
             return True
         return False
 
@@ -1307,10 +1608,14 @@ def assemble_lands(
         allocated[c] = count
 
     diff = sum(allocated.values()) - remaining_slots
-    if diff > 0 and len(allowed_colors) > 0:
-        max_col = max(allocated, key=allocated.get)
-        allocated[max_col] = max(1, allocated[max_col] - diff)
-    elif diff < 0 and len(allowed_colors) > 0:
+    while diff > 0 and len(allowed_colors) > 0:
+        reducible = [col for col, cnt in allocated.items() if cnt > 1]
+        if not reducible:
+            break
+        max_col = max(reducible, key=lambda col: allocated[col])
+        allocated[max_col] -= 1
+        diff -= 1
+    if diff < 0 and len(allowed_colors) > 0:
         min_col = min(allocated, key=allocated.get)
         allocated[min_col] += abs(diff)
 
@@ -1661,6 +1966,149 @@ def query_targeted_synergy_candidates(
         cursor.execute(sql, legal_ids)
         targeted.extend([db.parse_card_row(r) for r in cursor.fetchall()])
 
+    # 11. Detected Archetype Payoff Staples + Niche Oracle Queries (eliminates top-800 rank blind spot)
+    cmd_vec = compile_card_vector(commander)
+    archetypes = detect_commander_archetypes(commander, cmd_vec=cmd_vec, prompt_tokens=prompt_tokens, intents=intents)
+
+    payoff_names: list[str] = []
+    for arch in archetypes:
+        payoff_names.extend(ARCHETYPE_PAYOFF_STAPLES.get(arch, []))
+    if payoff_names:
+        unique_payoffs = list(dict.fromkeys(payoff_names))
+        q_payoffs = ",".join("?" * len(unique_payoffs))
+        sql_payoffs = f"""
+            SELECT id, name, name_lower, mana_cost, cmc, type_line, types,
+                   subtypes, colors, color_identity, oracle_text, flavor_text,
+                   set_code, set_type, layout, reprint, keywords, image_url, edhrec_rank,
+                   is_commander, commander_legal
+            FROM cards
+            WHERE color_identity IN ({placeholders})
+              AND commander_legal = 1
+              AND name IN ({q_payoffs})
+        """
+        cursor.execute(sql_payoffs, legal_ids + unique_payoffs)
+        targeted.extend([db.parse_card_row(r) for r in cursor.fetchall()])
+
+    if "discard_payoff" in archetypes:
+        sql = f"""
+            SELECT id, name, name_lower, mana_cost, cmc, type_line, types,
+                   subtypes, colors, color_identity, oracle_text, flavor_text,
+                   set_code, set_type, layout, reprint, keywords, image_url, edhrec_rank,
+                   is_commander, commander_legal
+            FROM cards
+            WHERE color_identity IN ({placeholders})
+              AND commander_legal = 1
+              AND edhrec_rank IS NOT NULL
+              AND (
+                oracle_text LIKE '%whenever%discards%'
+                OR oracle_text LIKE '%whenever you discard%'
+                OR oracle_text LIKE '%madness%'
+              )
+            ORDER BY edhrec_rank ASC LIMIT 60
+        """
+        cursor.execute(sql, legal_ids)
+        targeted.extend([db.parse_card_row(r) for r in cursor.fetchall()])
+
+    if "hellbent_madness" in archetypes:
+        sql = f"""
+            SELECT id, name, name_lower, mana_cost, cmc, type_line, types,
+                   subtypes, colors, color_identity, oracle_text, flavor_text,
+                   set_code, set_type, layout, reprint, keywords, image_url, edhrec_rank,
+                   is_commander, commander_legal
+            FROM cards
+            WHERE color_identity IN ({placeholders})
+              AND commander_legal = 1
+              AND edhrec_rank IS NOT NULL
+              AND (
+                oracle_text LIKE '%hellbent%'
+                OR oracle_text LIKE '%one or fewer cards in hand%'
+                OR oracle_text LIKE '%no cards in hand%'
+                OR oracle_text LIKE '%madness%'
+              )
+            ORDER BY edhrec_rank ASC LIMIT 50
+        """
+        cursor.execute(sql, legal_ids)
+        targeted.extend([db.parse_card_row(r) for r in cursor.fetchall()])
+
+    if "mass_reanimation" in archetypes:
+        sql = f"""
+            SELECT id, name, name_lower, mana_cost, cmc, type_line, types,
+                   subtypes, colors, color_identity, oracle_text, flavor_text,
+                   set_code, set_type, layout, reprint, keywords, image_url, edhrec_rank,
+                   is_commander, commander_legal
+            FROM cards
+            WHERE color_identity IN ({placeholders})
+              AND commander_legal = 1
+              AND edhrec_rank IS NOT NULL
+              AND (
+                oracle_text LIKE '%all creature cards from all graveyards%'
+                OR oracle_text LIKE '%returns all creature cards%'
+                OR oracle_text LIKE '%exiles all creature cards from their graveyard%'
+                OR (oracle_text LIKE '%from your graveyard to the battlefield%' AND cmc <= 5)
+              )
+            ORDER BY edhrec_rank ASC LIMIT 50
+        """
+        cursor.execute(sql, legal_ids)
+        targeted.extend([db.parse_card_row(r) for r in cursor.fetchall()])
+
+    if "hand_size" in archetypes:
+        sql = f"""
+            SELECT id, name, name_lower, mana_cost, cmc, type_line, types,
+                   subtypes, colors, color_identity, oracle_text, flavor_text,
+                   set_code, set_type, layout, reprint, keywords, image_url, edhrec_rank,
+                   is_commander, commander_legal
+            FROM cards
+            WHERE color_identity IN ({placeholders})
+              AND commander_legal = 1
+              AND edhrec_rank IS NOT NULL
+              AND (
+                oracle_text LIKE '%no maximum hand size%'
+                OR oracle_text LIKE '%equal to the number of cards in your hand%'
+                OR oracle_text LIKE '%whenever you draw a card%'
+              )
+            ORDER BY edhrec_rank ASC LIMIT 50
+        """
+        cursor.execute(sql, legal_ids)
+        targeted.extend([db.parse_card_row(r) for r in cursor.fetchall()])
+
+    if "lifegain" in archetypes:
+        sql = f"""
+            SELECT id, name, name_lower, mana_cost, cmc, type_line, types,
+                   subtypes, colors, color_identity, oracle_text, flavor_text,
+                   set_code, set_type, layout, reprint, keywords, image_url, edhrec_rank,
+                   is_commander, commander_legal
+            FROM cards
+            WHERE color_identity IN ({placeholders})
+              AND commander_legal = 1
+              AND edhrec_rank IS NOT NULL
+              AND (
+                oracle_text LIKE '%whenever you gain life%'
+                OR oracle_text LIKE '%whenever another creature enters%gain 1 life%'
+              )
+            ORDER BY edhrec_rank ASC LIMIT 50
+        """
+        cursor.execute(sql, legal_ids)
+        targeted.extend([db.parse_card_row(r) for r in cursor.fetchall()])
+
+    if "spell_redirect_search" in archetypes:
+        sql = f"""
+            SELECT id, name, name_lower, mana_cost, cmc, type_line, types,
+                   subtypes, colors, color_identity, oracle_text, flavor_text,
+                   set_code, set_type, layout, reprint, keywords, image_url, edhrec_rank,
+                   is_commander, commander_legal
+            FROM cards
+            WHERE color_identity IN ({placeholders})
+              AND commander_legal = 1
+              AND (type_line LIKE '%Enchantment%' OR type_line LIKE '%Artifact%' OR type_line LIKE '%Creature%')
+              AND (
+                oracle_text LIKE '%counter that spell%'
+                OR oracle_text LIKE '%bottom of their library%'
+              )
+            ORDER BY edhrec_rank ASC LIMIT 40
+        """
+        cursor.execute(sql, legal_ids)
+        targeted.extend([db.parse_card_row(r) for r in cursor.fetchall()])
+
     return targeted
 
 
@@ -1805,7 +2253,9 @@ def build_deck(
             continue
         if not cfg["allow_sol_ring"] and name_lower == "sol ring":
             continue
-        if (not cfg["allow_tutors"] or bracket <= 3) and name_lower in CHEAP_TUTORS:
+        if not cfg["allow_tutors"] and name_lower in NO_TUTORS_CARDS:
+            continue
+        if bracket <= 3 and name_lower in CHEAP_TUTORS:
             continue
         if not cfg["allow_combos"] and name_lower in DISALLOWED_LOW_BRACKET_COMBOS:
             continue
@@ -1822,7 +2272,23 @@ def build_deck(
         "ramp": [], "draw": [], "removal": [], "win_con": [], "synergy": [], "lands": []
     }
 
-    def add_card(card: dict[str, Any], role: str) -> bool:
+    def _effective_card_price(card: dict[str, Any]) -> float:
+        c_name = card["name"]
+        if c_name.lower() in BASIC_LANDS:
+            return 0.10
+        raw_p = card.get("price")
+        if raw_p is None or raw_p == DEFAULT_SENTINEL_PRICE:
+            raw_p = pool_prices.get(c_name, get_card_price(conn, c_name))
+        return 0.25 if raw_p == DEFAULT_SENTINEL_PRICE else float(raw_p)
+
+    running_price = sum(_effective_card_price(cmd) for cmd in commanders)
+    budget_total_target = BUDGET_TOTAL_DECK_TARGETS.get(budget, 1_000_000.0)
+    enforce_running_budget = budget in {"ultra_budget", "budget", "moderate"}
+    # Reserve conservative allowance for lands when enforcing total deck budget
+    land_reserve = cfg["target_lands"] * (0.30 if budget == "ultra_budget" else (0.50 if budget == "budget" else 1.50)) if enforce_running_budget else 0.0
+
+    def add_card(card: dict[str, Any], role: str, enforce_budget_cap: bool = True) -> bool:
+        nonlocal running_price
         nl = card["name"].lower()
         if nl in deck_cards or nl in commander_names_lower:
             return False
@@ -1841,8 +2307,12 @@ def build_deck(
             price_usd=c_price,
         ):
             return False
+        eff_p = 0.25 if c_price == DEFAULT_SENTINEL_PRICE else float(c_price)
+        if enforce_running_budget and enforce_budget_cap and (running_price + eff_p > budget_total_target - land_reserve):
+            return False
         deck_cards[nl] = card
         categorized[role].append(card)
+        running_price += eff_p
         return True
 
     # Format staple ramp (Sol Ring, Arcane Signet) for Brackets 2-5
@@ -1885,13 +2355,68 @@ def build_deck(
                     continue
                 add_card(card, "win_con")
 
+    # 4.8. Archetype Payoff Staple Floor (guarantees core signature payoffs before generic fill & spice dilution)
+    primary_cmd_vec = compile_card_vector(primary_commander)
+    detected_archetypes = detect_commander_archetypes(
+        primary_commander, cmd_vec=primary_cmd_vec, prompt_tokens=prompt_tokens, intents=intents
+    )
+    if not cfg["cedh_meta"] and detected_archetypes:
+        floor_total_cap = 10
+        floor_added_total = 0
+        for arch in detected_archetypes:
+            if floor_added_total >= floor_total_cap:
+                break
+            arch_staples = ARCHETYPE_PAYOFF_STAPLES.get(arch, [])
+            arch_target = ARCHETYPE_FLOOR_MIN.get(arch, 3)
+            # Count any staples from this archetype already added (e.g., via win_con)
+            arch_count = sum(1 for nm in arch_staples if nm.lower() in deck_cards)
+            for s_name in arch_staples:
+                if arch_count >= arch_target or floor_added_total >= floor_total_cap:
+                    break
+                nl = s_name.lower()
+                if nl in deck_cards or nl in commander_names_lower:
+                    continue
+                if not cfg["allow_fast_mana"] and nl in FAST_MANA_CARDS:
+                    continue
+                if not cfg["allow_sol_ring"] and nl == "sol ring":
+                    continue
+                if not cfg["allow_tutors"] and nl in NO_TUTORS_CARDS:
+                    continue
+                if bracket <= 3 and nl in CHEAP_TUTORS:
+                    continue
+                if not cfg["allow_combos"] and nl in DISALLOWED_LOW_BRACKET_COMBOS:
+                    continue
+                if bracket <= 3 and nl in {"thassa's oracle", "demonic consultation", "underworld breach", "lion's eye diamond"}:
+                    continue
+                s_card = db.get_card_by_name(conn, s_name)
+                if not s_card or not s_card.get("commander_legal"):
+                    continue
+                if not set(s_card.get("color_identity", [])).issubset(allowed_colors):
+                    continue
+                if "land" in classify_card_role(s_card) or "land" in (s_card.get("type_line") or "").lower():
+                    continue
+                s_price = pool_prices.get(s_card["name"], get_card_price(conn, s_card["name"]))
+                s_card["price"] = s_price
+                if is_card_excluded(
+                    s_card["name"],
+                    budget=budget,
+                    house_rules=house_rules_set,
+                    custom_bans=custom_bans_set,
+                    bracket=bracket,
+                    price_usd=s_price,
+                ):
+                    continue
+                if add_card(s_card, "synergy"):
+                    arch_count += 1
+                    floor_added_total += 1
+
     if cfg["cedh_meta"]:
         for s_name in CEDH_STAPLES_BY_COLOR["colorless"]:
             if is_card_excluded(s_name, budget=budget, house_rules=house_rules_set, custom_bans=custom_bans_set, bracket=bracket):
                 continue
             card = db.get_card_by_name(conn, s_name)
             if card and set(card["color_identity"]).issubset(allowed_colors):
-                role = "ramp" if "stone" in s_name.lower() or "mana" in s_name.lower() or "mox" in s_name.lower() or "sol" in s_name.lower() or "petal" in s_name.lower() or "signet" in s_name.lower() else "draw"
+                role = "ramp" if any(k in s_name.lower() for k in ("stone", "mana", "mox", "sol", "petal", "signet", "monolith")) else "draw"
                 add_card(card, role)
 
         for col in allowed_colors:
@@ -1915,13 +2440,21 @@ def build_deck(
         roles = classify_card_role(c)
         if "land" in roles:
             continue
-        raw_score = score_synergy(c, primary_commander, prompt_tokens, preferred_win_con, bracket, intents=intents)
+        raw_score = score_synergy(
+            c, primary_commander, prompt_tokens, preferred_win_con, bracket,
+            intents=intents, cmd_vec=primary_cmd_vec, archetypes=detected_archetypes
+        )
         c_price = prices_map.get(c["name"], DEFAULT_SENTINEL_PRICE)
-        if budget == "unlimited" or (bracket >= 5 and budget == "unlimited"):
+        if budget == "unlimited":
             final_score = raw_score
         else:
-            beta = BUDGET_BETA_MAP.get(budget, 1.4)
-            final_score = calculate_composite_score(raw_score, c_price, c.get("edhrec_rank"), beta=beta)
+            # Softened Weave Deck spice (max 1.25x nudge vs 2.0x) and budget beta so proven payoffs
+            # aren't diluted by bulk fodder while strict per-card & total budget caps remain enforced.
+            weave_beta = WEAVE_BUDGET_BETA_MAP.get(budget, 1.0)
+            penalty = calculate_price_penalty(c_price, beta=weave_beta)
+            raw_spice = calculate_spice_bonus(c.get("edhrec_rank"))
+            effective_spice = 1.0 + 0.25 * (raw_spice - 1.0)
+            final_score = (float(raw_score) * effective_spice) / penalty
         scored_candidates.append((final_score, c, roles))
 
     scored_candidates.sort(key=lambda x: x[0], reverse=True)
@@ -2055,18 +2588,32 @@ def build_deck(
                 non_pw_synergy = [c for c in categorized["synergy"] if "planeswalker" not in c.get("type_line", "").lower() and c["name"].lower() not in {"the chain veil", "oath of teferi", "ichormoon gauntlet", "displacer kitten"}]
                 if non_pw_synergy:
                     to_remove = non_pw_synergy[-1]
+                    rem_price = _effective_card_price(to_remove)
                     categorized["synergy"].remove(to_remove)
                     deck_cards.pop(to_remove["name"].lower(), None)
+                    running_price = max(0.0, running_price - rem_price)
+                    current_nonlands -= 1
                     if add_card(pw_card, "synergy"):
+                        current_nonlands += 1
                         current_pw_count += 1
+                    else:
+                        # Restore removed card if replacement could not be added
+                        deck_cards[to_remove["name"].lower()] = to_remove
+                        categorized["synergy"].append(to_remove)
+                        running_price += rem_price
+                        current_nonlands += 1
 
-    # Invariant Backfill: If nonlands are short of target, backfill from filtered pool
+    # Invariant Backfill: If nonlands are short of target (e.g. tight budget guard), backfill cheapest legal cards first
     if current_nonlands < target_nonlands:
-        for c in filtered_pool:
+        cheapest_fallback = sorted(
+            filtered_pool,
+            key=lambda card_obj: prices_map.get(card_obj["name"], DEFAULT_SENTINEL_PRICE)
+        )
+        for c in cheapest_fallback:
             if current_nonlands >= target_nonlands:
                 break
             if "land" not in classify_card_role(c):
-                if add_card(c, "synergy"):
+                if add_card(c, "synergy", enforce_budget_cap=False):
                     current_nonlands += 1
 
     # 7. Assemble Lands (Adaptive target_lands for 100-card invariant guarantee)
@@ -2076,6 +2623,7 @@ def build_deck(
     if len(spells) < target_nonlands:
         target_lands = 100 - num_commanders - len(spells)
 
+    remaining_land_budget = (budget_total_target - running_price - 0.01) if enforce_running_budget else None
     lands = assemble_lands(
         conn=conn,
         allowed_colors=allowed_colors,
@@ -2085,7 +2633,8 @@ def build_deck(
         budget=budget,
         house_rules=house_rules_set,
         custom_bans=custom_bans_set,
-        intents=intents
+        intents=intents,
+        remaining_budget=remaining_land_budget
     )
     
     # Invariant Land Guarantee: Ensure lands length matches target_lands exactly

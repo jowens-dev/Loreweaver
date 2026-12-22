@@ -11,12 +11,16 @@ Provides:
 
 from __future__ import annotations
 
+import gzip
 import json
 import math
 import re
 import sqlite3
+import tempfile
 import unicodedata
+import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 DEFAULT_SENTINEL_PRICE = 999.00
@@ -198,6 +202,22 @@ def seed_default_prices(conn: sqlite3.Connection) -> None:
         conn.commit()
 
 
+def _resolve_alias_lower(conn: sqlite3.Connection, name_lower: str) -> str | None:
+    """Resolve a card alias (e.g., DFC front face) to its canonical lowercase name."""
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT canonical_name_lower FROM card_aliases WHERE alias_lower = ?",
+            (name_lower,)
+        )
+        row = cursor.fetchone()
+        if row and row[0]:
+            return str(row[0]).strip().lower()
+    except Exception:
+        pass
+    return None
+
+
 def get_card_price(
     conn: sqlite3.Connection | None,
     card_name: str,
@@ -209,7 +229,7 @@ def get_card_price(
 
     nl = card_name.strip().lower()
 
-    # 1. Check SQLite database if connection provided
+    # 1. Check SQLite database if connection provided (with alias resolution for DFC front faces)
     if conn is not None:
         try:
             cursor = conn.cursor()
@@ -217,12 +237,23 @@ def get_card_price(
             row = cursor.fetchone()
             if row and row[0] is not None and float(row[0]) > 0.0:
                 return float(row[0])
+            canonical = _resolve_alias_lower(conn, nl)
+            if canonical and canonical != nl:
+                cursor.execute("SELECT price_usd FROM card_prices WHERE name_lower = ?", (canonical,))
+                row = cursor.fetchone()
+                if row and row[0] is not None and float(row[0]) > 0.0:
+                    return float(row[0])
         except Exception:
             pass
 
-    # 2. Check in-memory seed dictionary
-    if fallback_to_seed and nl in SEED_PRICES:
-        return SEED_PRICES[nl]
+    # 2. Check in-memory seed dictionary (direct or resolved alias)
+    if fallback_to_seed:
+        if nl in SEED_PRICES:
+            return SEED_PRICES[nl]
+        if conn is not None:
+            canonical = _resolve_alias_lower(conn, nl)
+            if canonical and canonical in SEED_PRICES:
+                return SEED_PRICES[canonical]
 
     # 3. Default to sentinel price
     return DEFAULT_SENTINEL_PRICE
@@ -232,27 +263,70 @@ def get_bulk_prices(
     conn: sqlite3.Connection | None,
     card_names: list[str]
 ) -> dict[str, float]:
-    """Retrieve prices for a list of card names."""
+    """Retrieve prices for a list of card names (resolving DFC front-face aliases)."""
     results: dict[str, float] = {}
     if not card_names:
         return results
 
     clean_names = [n.strip() for n in card_names if n and n.strip()]
-    lower_map = {n.lower(): n for n in clean_names}
+    # Preserve all original casings that map to the same lowercase name
+    lower_to_originals: dict[str, list[str]] = {}
+    for n in clean_names:
+        lower_to_originals.setdefault(n.lower(), []).append(n)
 
     if conn is not None:
         try:
-            init_price_table(conn)
-            placeholders = ",".join("?" * len(lower_map))
+            keys = list(lower_to_originals.keys())
             cursor = conn.cursor()
-            cursor.execute(
-                f"SELECT name_lower, price_usd FROM card_prices WHERE name_lower IN ({placeholders})",
-                list(lower_map.keys())
-            )
-            for row in cursor.fetchall():
-                original_name = lower_map.get(row[0])
-                if original_name:
-                    results[original_name] = float(row[1])
+            # Chunk IN clauses safely under SQLite variable limits
+            found_lower: dict[str, float] = {}
+            for i in range(0, len(keys), 500):
+                chunk = keys[i:i + 500]
+                placeholders = ",".join("?" * len(chunk))
+                cursor.execute(
+                    f"SELECT name_lower, price_usd FROM card_prices WHERE name_lower IN ({placeholders})",
+                    chunk
+                )
+                for row in cursor.fetchall():
+                    if row[1] is not None and float(row[1]) > 0.0:
+                        found_lower[row[0]] = float(row[1])
+
+            missing_keys = [k for k in keys if k not in found_lower]
+            if missing_keys:
+                alias_map: dict[str, str] = {}
+                for i in range(0, len(missing_keys), 500):
+                    chunk = missing_keys[i:i + 500]
+                    placeholders = ",".join("?" * len(chunk))
+                    try:
+                        cursor.execute(
+                            f"SELECT alias_lower, canonical_name_lower FROM card_aliases WHERE alias_lower IN ({placeholders})",
+                            chunk
+                        )
+                        for row in cursor.fetchall():
+                            if row[0] and row[1]:
+                                alias_map[row[0]] = str(row[1]).strip().lower()
+                    except Exception:
+                        break
+                if alias_map:
+                    canon_keys = list(set(alias_map.values()))
+                    canon_prices: dict[str, float] = {}
+                    for i in range(0, len(canon_keys), 500):
+                        chunk = canon_keys[i:i + 500]
+                        placeholders = ",".join("?" * len(chunk))
+                        cursor.execute(
+                            f"SELECT name_lower, price_usd FROM card_prices WHERE name_lower IN ({placeholders})",
+                            chunk
+                        )
+                        for row in cursor.fetchall():
+                            if row[1] is not None and float(row[1]) > 0.0:
+                                canon_prices[row[0]] = float(row[1])
+                    for a_low, c_low in alias_map.items():
+                        if c_low in canon_prices:
+                            found_lower[a_low] = canon_prices[c_low]
+
+            for nl, p_val in found_lower.items():
+                for orig in lower_to_originals.get(nl, []):
+                    results[orig] = p_val
         except Exception:
             pass
 
@@ -326,3 +400,197 @@ def fetch_and_cache_scryfall_batch(
                 results[name] = get_card_price(conn, name)
 
     return results
+
+
+def _is_tournament_paper_printing(card: dict[str, Any]) -> bool:
+    """Reject tokens, memorabilia, art series, oversized, silver/gold-border, acorn, and playtest printings."""
+    layout = (card.get("layout") or "").lower()
+    set_type = (card.get("set_type") or "").lower()
+    if layout in {"token", "double_faced_token", "art_series", "emblem", "vanguard", "planar", "scheme"}:
+        return False
+    if set_type in {"token", "memorabilia", "funny"}:
+        return False
+    if card.get("oversized"):
+        return False
+    if (card.get("border_color") or "").lower() in {"silver", "gold"}:
+        return False
+    if (card.get("security_stamp") or "").lower() == "acorn":
+        return False
+    promo_types = card.get("promo_types") or []
+    if isinstance(promo_types, list) and "playtest" in {str(p).lower() for p in promo_types}:
+        return False
+    return True
+
+
+def _extract_paper_usd_price(card: dict[str, Any]) -> float | None:
+    """Extract lowest valid paper USD price (usd -> usd_foil -> eur*1.1) from a Scryfall card object."""
+    if not _is_tournament_paper_printing(card):
+        return None
+    games = card.get("games")
+    if isinstance(games, list) and "paper" not in games:
+        return None
+    prices = card.get("prices") or {}
+    candidates: list[float] = []
+    for key in ("usd", "usd_foil"):
+        raw = prices.get(key)
+        if raw:
+            try:
+                val = float(raw)
+                if 0.0 < val < DEFAULT_SENTINEL_PRICE:
+                    candidates.append(val)
+            except (TypeError, ValueError):
+                pass
+    if candidates:
+        return round(min(candidates), 2)
+    raw_eur = prices.get("eur")
+    if raw_eur:
+        try:
+            val = round(float(raw_eur) * 1.1, 2)
+            if 0.0 < val < DEFAULT_SENTINEL_PRICE:
+                return val
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
+def fetch_cheapest_scryfall_price(card_name: str, timeout: int = 10) -> float | None:
+    """Query Scryfall prints search for the cheapest legal paper USD printing of a card."""
+    if not card_name or not card_name.strip():
+        return None
+    q = urllib.parse.quote(f'!"{card_name.strip()}" game:paper')
+    url = f"https://api.scryfall.com/cards/search?q={q}&unique=prints&order=usd&dir=asc"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/json",
+            "User-Agent": "Loreweaver/2.0 (lore-weaver.app)"
+        }
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as res:
+            data = json.loads(res.read().decode("utf-8"))
+            cheapest: float | None = None
+            for printing in data.get("data", []):
+                p_val = _extract_paper_usd_price(printing)
+                if p_val is not None and (cheapest is None or p_val < cheapest):
+                    cheapest = p_val
+            return cheapest
+    except Exception:
+        return None
+
+
+def refresh_cheapest_prices_from_bulk(
+    conn: sqlite3.Connection,
+    bulk_json_path: str | Path | None = None,
+    timeout: int = 120
+) -> int:
+    """Compute cheapest paper USD printing per card from Scryfall default-cards bulk JSON and update card_prices."""
+    init_price_table(conn)
+    cursor = conn.cursor()
+    valid_names = {row[0] for row in cursor.execute("SELECT name_lower FROM cards").fetchall()}
+    alias_to_canon: dict[str, str] = {}
+    try:
+        for row in cursor.execute("SELECT alias_lower, canonical_name_lower FROM card_aliases").fetchall():
+            if row[0] and row[1]:
+                alias_to_canon[row[0]] = row[1]
+    except Exception:
+        pass
+
+    def process_file(data_path: Path) -> dict[str, float]:
+        min_prices: dict[str, float] = {}
+
+        def handle_card(card: dict[str, Any]) -> None:
+            if not isinstance(card, dict):
+                return
+            p_val = _extract_paper_usd_price(card)
+            if p_val is None:
+                return
+            raw_name = (card.get("name") or "").strip().lower()
+            if not raw_name:
+                return
+            # Skip non-tournament collectibles/tokens that share names with real cards
+            layout = (card.get("layout") or "").lower()
+            set_type = (card.get("set_type") or "").lower()
+            if layout in {"token", "double_faced_token", "art_series", "emblem", "vanguard", "planar", "scheme"} or set_type in {"token", "memorabilia"}:
+                return
+
+            target_key: str | None = None
+            if raw_name in valid_names:
+                target_key = raw_name
+            elif raw_name in alias_to_canon and alias_to_canon[raw_name] in valid_names:
+                target_key = alias_to_canon[raw_name]
+            elif " // " in raw_name:
+                front = raw_name.split(" // ", 1)[0].strip()
+                if front in valid_names:
+                    target_key = front
+                elif front in alias_to_canon and alias_to_canon[front] in valid_names:
+                    target_key = alias_to_canon[front]
+
+            if target_key is None:
+                return
+
+            prev = min_prices.get(target_key)
+            if prev is None or p_val < prev:
+                min_prices[target_key] = p_val
+
+        suffix = data_path.name.lower()
+        if suffix.endswith(".jsonl.gz") or suffix.endswith(".gz"):
+            with gzip.open(data_path, "rt", encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if line:
+                        handle_card(json.loads(line))
+        elif suffix.endswith(".jsonl"):
+            with data_path.open("r", encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if line:
+                        handle_card(json.loads(line))
+        else:
+            with data_path.open("r", encoding="utf-8") as fh:
+                cards = json.load(fh)
+            for card in cards:
+                handle_card(card)
+        return min_prices
+
+    if bulk_json_path is not None:
+        min_prices = process_file(Path(bulk_json_path))
+    else:
+        meta_req = urllib.request.Request(
+            "https://api.scryfall.com/bulk-data/default-cards",
+            headers={
+                "Accept": "application/json",
+                "User-Agent": "Loreweaver/2.0 (lore-weaver.app)"
+            }
+        )
+        with urllib.request.urlopen(meta_req, timeout=30) as meta_res:
+            meta = json.loads(meta_res.read().decode("utf-8"))
+        download_uri = meta.get("jsonl_download_uri") or meta.get("download_uri")
+        if not download_uri:
+            raise ValueError(f"Scryfall bulk metadata missing download URI: keys={sorted(meta.keys())}")
+        tmp_filename = "default-cards.jsonl.gz" if download_uri.endswith(".jsonl.gz") else (
+            "default-cards.jsonl" if download_uri.endswith(".jsonl") else "default-cards.json"
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir) / tmp_filename
+            dl_req = urllib.request.Request(
+                download_uri,
+                headers={"User-Agent": "Loreweaver/2.0 (lore-weaver.app)"}
+            )
+            with urllib.request.urlopen(dl_req, timeout=timeout) as dl_res, tmp_path.open("wb") as out_fh:
+                while True:
+                    chunk = dl_res.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    out_fh.write(chunk)
+            min_prices = process_file(tmp_path)
+
+    rows = [(nl, round(float(p), 2), "scryfall_cheapest") for nl, p in min_prices.items() if 0.0 < p < DEFAULT_SENTINEL_PRICE]
+    if rows:
+        cursor.executemany(
+            "INSERT OR REPLACE INTO card_prices (name_lower, price_usd, source, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)",
+            rows
+        )
+        conn.commit()
+    return len(rows)

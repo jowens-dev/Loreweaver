@@ -97,9 +97,7 @@ INPUT_PATTERNS: dict[str, list[str]] = {
     "card_discard": [
         r"whenever\s+you\s+discard\s+a\s+card",
         r"whenever\s+an\s+opponent\s+discards",
-        r"whenever\s+a\s+player\s+discards",
-        r"more\s+cards\s+in\s+hand",
-        r"fewer\s+cards\s+in\s+hand"
+        r"whenever\s+a\s+player\s+discards"
     ],
     "life_gain": [
         r"whenever\s+you\s+gain\s+life",
@@ -223,6 +221,83 @@ OUTPUT_PATTERNS: dict[str, list[str]] = {
 }
 
 
+# Mechanical payoff / directionality tags (distinguishes repeatable payoffs from one-shot costs)
+MECHANICAL_TAG_PATTERNS: dict[str, list[str]] = {
+    "counters_own_spell": [
+        r"whenever\s+(?:you|a\s+player)\s+casts?\s+(?:a|an)\s+(?:noncreature|artifact|spell)[^\n]*\bcounter\s+(?:that\s+spell|it)\b",
+        r"whenever\s+a\s+player\s+casts?\s+a\s+spell[^\n]*flip\s+a\s+coin[^\n]*\bcounter\s+that\s+spell\b",
+        r"whenever\s+the\s+first\s+noncreature\s+spell\s+is\s+cast[^\n]*\bcounter\s+that\s+spell\b",
+        r"all\s+spells\s+are\s+countered\s+unless",
+        r"whenever\s+a\s+(?:player\s+casts\s+a\s+)?spell\s+is\s+cast[^\n]*any\s+(?:other\s+)?player\s+may\s+pay[^\n]*\bcounter\s+(?:that|the)\s+spell\b",
+        r"whenever\s+a\s+player\s+casts\s+a\s+spell[^\n]*any\s+(?:other\s+)?player\s+may\s+pay[^\n]*\bcounter\s+(?:that\s+spell|the\s+spell|it)\b",
+    ],
+    "exiles_own_spell": [
+        r"whenever\s+a\s+player\s+casts?\s+a\s+spell\s+from\s+(?:their\s+)?hand[^\n]*exiles?\s+it",
+        r"exiles?\s+it[^\n]*bottom\s+of\s+(?:their\s+)?library",
+    ],
+    "payoff_on_death": [
+        r"whenever\s+(?:[^\n.]+?\s+)?(?:creature|permanent)(?:\s+[^\n.]+?)?\s+dies",
+        r"whenever\s+(?:a\s+player|an\s+opponent|you)\s+sacrifices?\s+a\s+(?:permanent|creature|artifact|land)",
+        r"whenever\s+a\s+token\s+you\s+control\s+leaves\s+the\s+battlefield",
+        r"whenever\s+a\s+creature\s+card\s+is\s+put\s+into\s+(?:a|your)\s+graveyard\s+from\s+anywhere",
+    ],
+    "payoff_on_discard": [
+        r"whenever\s+(?:you|an\s+opponent|a\s+player)\s+discards?\s+(?:a|an)\s+(?:[\w,\s-]+\s+)?card",
+        r"whenever\s+you\s+cycle\s+or\s+discard\s+(?:a|an)\s+(?:[\w,\s-]+\s+)?card",
+        r"\bmadness\b",
+        r"whenever\s+(?:you|an\s+opponent|a\s+player)\s+discards?\s+one\s+or\s+more\s+cards",
+        r"whenever\s+an\s+opponent\s+discards\b",
+        r"whenever\s+you\s+discard\b",
+    ],
+    "payoff_on_counter": [
+        r"if\s+one\s+or\s+more\s+\+1/\+1\s+counters?\s+would\s+be\s+put",
+        r"that\s+many\s+plus\s+one\s+\+1/\+1\s+counters?",
+        r"twice\s+that\s+many\s+(?:\+1/\+1\s+)?counters?",
+        r"double\s+the\s+number\s+of\s+(?:each\s+kind\s+of\s+)?\+1/\+1\s+counters?",
+        r"whenever\s+(?:one\s+or\s+more|\w+)\s+\+1/\+1\s+counters?\s+(?:is|are)\s+put",
+        r"each\s+creature\s+you\s+control\s+with\s+a\s+\+1/\+1\s+counter",
+        r"\bproliferate\b",
+        r"put\s+its\s+counters\s+on\s+(?:the\s+ozolith|target)",
+    ],
+    "payoff_on_hand_size": [
+        r"no\s+maximum\s+hand\s+size",
+        r"equal\s+to\s+the\s+number\s+of\s+cards\s+in\s+your\s+hand",
+        r"gain\s+life\s+equal\s+to\s+the\s+number\s+of\s+cards\s+in\s+your\s+hand",
+        r"whenever\s+you\s+draw\s+a\s+card.*?(?:loses?\s+\d+\s+life|deals?\s+\d+\s+damage|\+1/\+1\s+counter|mill)",
+        r"whenever\s+you\s+draw\s+your\s+second\s+card",
+    ],
+    "payoff_on_lifegain": [
+        r"whenever\s+you\s+gain\s+life",
+        r"whenever\s+another\s+creature\s+enters.*?you\s+gain\s+1\s+life",
+        r"for\s+each\s+1\s+life\s+you\s+gained",
+    ],
+    "mass_reanimation": [
+        r"each\s+player\s+exiles\s+all\s+creature\s+cards\s+from\s+(?:their|his\s+or\s+her)\s+graveyard",
+        r"returns?\s+all\s+creature\s+cards\s+of\s+the\s+chosen\s+type",
+        r"all\s+creature\s+cards\s+from\s+all\s+graveyards\s+onto\s+the\s+battlefield",
+        r"put\s+all\s+creature\s+cards\s+(?:from|in)\s+all\s+graveyards\s+onto\s+the\s+battlefield",
+        r"return\s+(?:all|two|three|x)\s+target\s+creature\s+cards\s+from\s+your\s+graveyard\s+to\s+the\s+battlefield",
+        r"return\s+each\s+creature\s+card\s+from\s+your\s+graveyard\s+to\s+the\s+battlefield",
+    ],
+    "payoff_on_hellbent": [
+        r"\bhellbent\b",
+        r"one\s+or\s+fewer\s+cards\s+in\s+hand",
+        r"no\s+cards\s+in\s+hand",
+        r"whenever\s+you\s+discard\s+a\s+card,\s*you\s+may\s+(?:exile|cast|play)",
+        r"creatures?\s+with\s+power\s+greater\s+than\s+the\s+number\s+of\s+cards\s+in\s+hand",
+        r"at\s+the\s+beginning\s+of\s+your\s+end\s+step,\s*discard\s+your\s+hand",
+    ],
+    "payoff_on_tokens": [
+        r"if\s+one\s+or\s+more\s+tokens\s+would\s+be\s+created",
+        r"twice\s+that\s+many\s+of\s+those\s+tokens",
+        r"whenever\s+a\s+creature\s+(?:you\s+control\s+)?enters.*?deals?\s+.*?\s+damage",
+        r"creatures\s+you\s+control\s+get\s+\+[1-9]/\+[1-9]",
+        r"creatures\s+you\s+control\s+get\s+\+x/\+x",
+        r"draw\s+a\s+card\s+for\s+each\s+creature\s+you\s+control",
+    ],
+}
+
+
 @dataclass
 class CardVector:
     """State transition vector representation of a Magic card."""
@@ -232,12 +307,23 @@ class CardVector:
     oracle_text: str
     inputs: dict[str, float] = field(default_factory=dict)
     outputs: dict[str, float] = field(default_factory=dict)
+    tags: set[str] = field(default_factory=set)
     is_permanent: bool = False
     is_repeatable: bool = False
 
 
+def is_spell_redirect_search_commander(cmd_vec: CardVector) -> bool:
+    """Return True for commanders like Mishra that search library/graveyard for a same-name cast spell."""
+    o = cmd_vec.oracle_text
+    return (
+        "whenever you cast" in o
+        and "same name" in o
+        and ("search your graveyard" in o or "search your library" in o)
+    )
+
+
 def compile_card_vector(card: dict[str, Any]) -> CardVector:
-    """Scan card oracle text and metadata to construct state transition input/output vectors."""
+    """Scan card oracle text and metadata to construct state transition input/output vectors and payoff tags."""
     name = str(card.get("name") or "")
     type_line = str(card.get("type_line") or "").lower()
     cmc = float(card.get("cmc") or 0.0)
@@ -251,6 +337,7 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
 
     inputs: dict[str, float] = {}
     outputs: dict[str, float] = {}
+    tags: set[str] = set()
 
     for domain, patterns in INPUT_PATTERNS.items():
         weight = 0.0
@@ -267,6 +354,22 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
                 weight += 1.0
         if weight > 0.0:
             outputs[domain] = min(2.5, weight)
+
+    # Compile directional mechanical payoff tags
+    for tag, patterns in MECHANICAL_TAG_PATTERNS.items():
+        if tag in {"counters_own_spell", "exiles_own_spell"} and not is_permanent:
+            # One-shot instant/sorcery counterspells are NOT passive Mishra engines
+            continue
+        if tag == "payoff_on_death" and not is_permanent:
+            continue
+        for pattern in patterns:
+            if re.search(pattern, oracle, re.IGNORECASE):
+                tags.add(tag)
+                break
+
+    # Efficient single-target graveyard reanimation (e.g., Reanimate, Animate Dead) counts for mass_reanimation
+    if cmc <= 2.0 and re.search(r"return\s+target\s+creature\s+card\s+from\s+(?:a|any|your)\s+graveyard\s+to\s+the\s+battlefield", oracle, re.IGNORECASE):
+        tags.add("mass_reanimation")
 
     # Inherent type line outputs
     if "instant" in type_line or "sorcery" in type_line:
@@ -285,9 +388,122 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
         oracle_text=oracle,
         inputs=inputs,
         outputs=outputs,
+        tags=tags,
         is_permanent=is_permanent,
         is_repeatable=is_repeatable
     )
+
+
+def score_commander_payoff_alignment(
+    candidate_card: dict[str, Any],
+    commander_card: dict[str, Any] | None,
+    cand_vec: CardVector | None = None,
+    cmd_vec: CardVector | None = None
+) -> tuple[float, list[str]]:
+    """Score directional trigger->payoff alignment between a candidate card and the commander."""
+    if not commander_card and cmd_vec is None:
+        return (0.0, [])
+    if not candidate_card and cand_vec is None:
+        return (0.0, [])
+    if cand_vec is None:
+        cand_vec = compile_card_vector(candidate_card)
+    if cmd_vec is None:
+        cmd_vec = compile_card_vector(commander_card)
+    if cand_vec.name.strip().lower() == cmd_vec.name.strip().lower():
+        return (0.0, [])
+
+    bonus = 0.0
+    notes: list[str] = []
+    cmd_o = cmd_vec.oracle_text
+
+    # 1. Spell-redirect / cast-and-search commander (e.g., Mishra, Artificer Prodigy)
+    if is_spell_redirect_search_commander(cmd_vec):
+        if "exiles_own_spell" in cand_vec.tags:
+            bonus += 130.0
+            notes.append(f"Exiles and tucks your cast spell back into library for {cmd_vec.name} to search onto the battlefield")
+        if "counters_own_spell" in cand_vec.tags:
+            bonus += 120.0
+            notes.append(f"Passively counters your own spell into the graveyard for {cmd_vec.name} to fetch into play")
+
+    # 2. Death / sacrifice trigger payoff (Blood Artist / Zulaport vs Fleshbag Marauder)
+    cmd_cares_death = (
+        "creature_dies" in cmd_vec.inputs
+        or "creature_dies" in cmd_vec.outputs
+        or "sacrifice a creature" in cmd_o
+        or "sacrifice another creature" in cmd_o
+        or "sacrifice a spirit" in cmd_o
+    )
+    if cmd_cares_death and "payoff_on_death" in cand_vec.tags:
+        bonus += 85.0
+        notes.append(f"Repeatable death/sacrifice payoff triggered by {cmd_vec.name}")
+
+    # 3. Discard payoff (Waste Not, Liliana's Caress, Megrim, Containment Construct)
+    # Exclude Kozilek-style counterspell cost "discard a card with mana value"
+    cmd_cares_discard = "discard a card with mana value" not in cmd_o and (
+        "card_discard" in cmd_vec.inputs
+        or "card_discard" in cmd_vec.outputs
+        or "more cards in hand than each opponent" in cmd_o
+        or "one or fewer cards in hand" in cmd_o
+        or bool(re.search(r"\bdiscards?\b", cmd_o))
+    )
+    if cmd_cares_discard and "payoff_on_discard" in cand_vec.tags:
+        bonus += 80.0
+        notes.append(f"Discard payoff converted directly by {cmd_vec.name}'s hand/discard loop")
+
+    # 4. Hellbent / empty-hand payoff (Hazoret, Neheb)
+    cmd_cares_hellbent = (
+        "one or fewer cards in hand" in cmd_o
+        or "no cards in hand" in cmd_o
+        or "discard a card:" in cmd_o
+    )
+    if cmd_cares_hellbent and "payoff_on_hellbent" in cand_vec.tags:
+        bonus += 85.0
+        notes.append(f"Hellbent/discard-outlet payoff aligned with {cmd_vec.name}")
+
+    # 5. +1/+1 counters payoff (Hardened Scales, Branching Evolution, Kami)
+    cmd_cares_counters = (
+        "+1/+1 counter" in cmd_o
+        or "proliferate" in cmd_o
+        or "counter_placed" in cmd_vec.inputs
+        or "counter_placed" in cmd_vec.outputs
+    )
+    if cmd_cares_counters and "payoff_on_counter" in cand_vec.tags:
+        bonus += 85.0
+        notes.append(f"Amplifies or scales +1/+1 counters generated by {cmd_vec.name}")
+
+    # 6. Mass reanimation payoff (Iname as One, graveyard commanders)
+    cmd_cares_gy = (
+        "graveyard_fill" in cmd_vec.inputs
+        or "graveyard_fill" in cmd_vec.outputs
+        or ("graveyard" in cmd_o and ("spirit" in cmd_o or "creature card" in cmd_o))
+    )
+    if cmd_cares_gy and "mass_reanimation" in cand_vec.tags:
+        bonus += 90.0
+        notes.append(f"Mass/efficient reanimation payoff exploiting {cmd_vec.name}'s graveyard engine")
+
+    # 7. Hand-size & draw payoff (Kiyomaro, Soramaro, The Archimandrite)
+    cmd_cares_hand = (
+        "cards in your hand" in cmd_o
+        or "more cards in hand" in cmd_o
+        or "hand size" in cmd_o
+    )
+    if cmd_cares_hand and "payoff_on_hand_size" in cand_vec.tags:
+        bonus += 75.0
+        notes.append(f"Hand-size / card-draw payoff aligned with {cmd_vec.name}")
+
+    # 8. Lifegain payoff (The Archimandrite, Kiyomaro)
+    cmd_cares_life = "life_gain" in cmd_vec.inputs or "life_gain" in cmd_vec.outputs or "gain life" in cmd_o
+    if cmd_cares_life and "payoff_on_lifegain" in cand_vec.tags:
+        bonus += 70.0
+        notes.append(f"Repeatable lifegain payoff triggered by {cmd_vec.name}")
+
+    # 9. Token payoff (Sekki, Sek'Kuar)
+    cmd_cares_tokens = "token_created" in cmd_vec.outputs or ("token" in cmd_o and "create" in cmd_o)
+    if cmd_cares_tokens and "payoff_on_tokens" in cand_vec.tags:
+        bonus += 75.0
+        notes.append(f"Token multiplier/anthem payoff scaling {cmd_vec.name}")
+
+    return (bonus, notes)
 
 
 def evaluate_pairwise_synergy(
@@ -320,7 +536,16 @@ def evaluate_pairwise_synergy(
             bwd_matches.append(domain)
 
     total_base = fwd_link + bwd_link
-    if total_base <= 0.0:
+
+    # Directional trigger->payoff bonus (never flips is_closed_loop to True)
+    payoff_bonus = 0.0
+    payoff_notes: list[str] = []
+    if is_commander:
+        payoff_bonus, payoff_notes = score_commander_payoff_alignment(
+            candidate_card={}, commander_card={}, cand_vec=card_a, cmd_vec=card_b
+        )
+
+    if total_base <= 0.0 and payoff_bonus <= 0.0:
         return (0.0, [], False)
 
     # Closed loop requires cross-domain state transitions (fwd_domain != bwd_domain)
@@ -339,13 +564,15 @@ def evaluate_pairwise_synergy(
     # Commander Weight: Direct interactions with Commander weighted at 2.5x
     target_multiplier = 2.5 if is_commander else 1.0
 
-    score = total_base * loop_multiplier * target_multiplier * 20.0
+    score = (total_base * loop_multiplier * target_multiplier * 20.0) + payoff_bonus
 
     notes: list[str] = []
     if is_closed_loop:
         fwd_str = fwd_matches[0] if fwd_matches else "fuel"
         bwd_str = bwd_matches[0] if bwd_matches else "trigger"
         notes.append(f"Forms closed feedback loop with {card_b.name}: ({fwd_str} ⇄ {bwd_str})")
+    elif payoff_notes:
+        notes.extend(payoff_notes[:2])
     elif fwd_matches:
         d_label = DOMAIN_LABELS.get(fwd_matches[0], fwd_matches[0])
         notes.append(f"Generates {d_label} which triggers {card_b.name}")
