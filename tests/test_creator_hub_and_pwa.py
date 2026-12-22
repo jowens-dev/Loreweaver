@@ -94,7 +94,7 @@ def test_deep_linked_deck_synthesis():
 
 
 def test_video_decks_data_integrity():
-    """Verify videoDecksData.js contains all 5 video backlog decks with verified 100-card exports."""
+    """Verify videoDecksData.js contains featured + backlog video decks with verified 100-card exports."""
     decks_path = REPO_ROOT / "web" / "src" / "data" / "videoDecksData.js"
     assert decks_path.exists(), "videoDecksData.js is missing"
 
@@ -105,7 +105,20 @@ def test_video_decks_data_integrity():
     end = content.rindex("]") + 1
     decks = json.loads(content[start:end])
 
-    assert len(decks) == 5, f"Expected 5 video decks, got {len(decks)}"
+    assert len(decks) >= 6, f"Expected at least 6 video decks, got {len(decks)}"
+    ids = [d.get("id") for d in decks]
+    assert len(ids) == len(set(ids)), f"Duplicate video deck ids found: {ids}"
+    required_ids = {
+        "bad-commander-rehab-ep001-mishra",
+        "belbe-budget",
+        "esika-bridge",
+        "zada-storm",
+        "talion-taxes",
+        "kozilek-eldrazi",
+    }
+    missing = required_ids - set(ids)
+    assert not missing, f"Missing expected video decks: {sorted(missing)}"
+
     for d in decks:
         assert d.get("totalCards") == 100, f"Deck {d.get('id')} totalCards != 100"
         assert "manapoolExport" in d, f"Deck {d.get('id')} missing manapoolExport"
