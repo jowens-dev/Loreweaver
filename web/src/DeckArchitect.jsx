@@ -418,7 +418,9 @@ export default function DeckArchitect({
       }
       if (initialParams.budget) setBudget(initialParams.budget);
       if (initialParams.win_con) setWinCon(initialParams.win_con);
-      executeBuildRef.current(initialParams);
+      const nextHouseRules = Array.isArray(initialParams.house_rules) ? initialParams.house_rules : [];
+      setHouseRules(nextHouseRules);
+      executeBuildRef.current({ ...initialParams, house_rules: nextHouseRules });
       onClearInitialParams?.();
       return;
     }

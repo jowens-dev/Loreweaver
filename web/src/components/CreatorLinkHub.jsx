@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { 
   Sparkles, 
   ShoppingCart, 
@@ -11,6 +11,10 @@ import {
   Share2, 
   Flame, 
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Camera,
   ArrowRight,
   Play
 } from 'lucide-react';
@@ -20,14 +24,29 @@ import { VIDEO_DECKS } from '../data/videoDecksData';
 
 export default function CreatorLinkHub({ onOpenDeck, onGoToBuilder }) {
   const [copiedId, setCopiedId] = useState(null);
+  const [copiedFormat, setCopiedFormat] = useState(null);
+  const [showFullList, setShowFullList] = useState(false);
   const [toastMessage, setToastMessage] = useState(null);
   const [selectedFilter, setSelectedFilter] = useState('all');
 
-  const featuredDeck = VIDEO_DECKS[0]; // Belbe $45 Big Mana
+  const featuredDeck = VIDEO_DECKS[0]; // Latest featured episode deck (VIDEO_DECKS[0])
+
+  const toastTimerRef = useRef(null);
+  const buyTimerRef = useRef(null);
+  const formatTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (buyTimerRef.current) clearTimeout(buyTimerRef.current);
+      if (formatTimerRef.current) clearTimeout(formatTimerRef.current);
+    };
+  }, []);
 
   const showToast = (msg) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMessage(null), 3000);
   };
 
   const handleBuyDeck = async (deckItem, e) => {
@@ -42,7 +61,21 @@ export default function CreatorLinkHub({ onOpenDeck, onGoToBuilder }) {
     const url = getManaPoolMassEntryUrl(deckItem.manapoolExport);
     window.open(url, '_blank', 'noopener,noreferrer');
     showToast(`⚡ Loading 100 cards directly into Mana Pool for ${deckItem.commander}...`);
-    setTimeout(() => setCopiedId(null), 2500);
+    if (buyTimerRef.current) clearTimeout(buyTimerRef.current);
+    buyTimerRef.current = setTimeout(() => setCopiedId(null), 2500);
+  };
+
+  const handleCopyExport = async (formatKey, formatLabel, text) => {
+    if (!text) return;
+    const ok = await safeCopyToClipboard(text);
+    if (ok) {
+      setCopiedFormat(formatKey);
+      showToast(`📋 Copied ${formatLabel} export for ${featuredDeck.commander}!`);
+      if (formatTimerRef.current) clearTimeout(formatTimerRef.current);
+      formatTimerRef.current = setTimeout(() => setCopiedFormat((prev) => (prev === formatKey ? null : prev)), 2500);
+    } else {
+      showToast(`⚠️ Could not copy ${formatLabel} export automatically.`);
+    }
   };
 
   const handleShareLink = async () => {
@@ -57,7 +90,10 @@ export default function CreatorLinkHub({ onOpenDeck, onGoToBuilder }) {
 
   const filteredDecks = VIDEO_DECKS.filter((d) => {
     if (selectedFilter === 'all') return true;
-    if (selectedFilter === 'budget') return d.budgetLabel.includes('$');
+    if (selectedFilter === 'budget') {
+      const m = String(d.budgetLabel || '').match(/\$\s*(\d+(?:\.\d+)?)/);
+      return Boolean(m && Number(m[1]) < 100);
+    }
     if (selectedFilter === 'bracket3') return d.bracket === 3;
     if (selectedFilter === 'bracket2') return d.bracket === 2;
     return true;
@@ -73,23 +109,28 @@ export default function CreatorLinkHub({ onOpenDeck, onGoToBuilder }) {
     }}>
       {/* Toast Notification */}
       {toastMessage && (
-        <div style={{
-          position: 'fixed',
-          top: '20px',
-          left: '50%',
-          transform: 'translateX(-50%)',
-          zIndex: 9999,
-          background: 'linear-gradient(135deg, #10b981, #059669)',
-          color: '#ffffff',
-          padding: '10px 20px',
-          borderRadius: '30px',
-          fontSize: '0.85rem',
-          fontWeight: 'bold',
-          boxShadow: '0 8px 24px rgba(0, 0, 0, 0.5), 0 0 12px rgba(16, 185, 129, 0.4)',
-          display: 'flex',
-          alignItems: 'center',
-          gap: '8px'
-        }}>
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            position: 'fixed',
+            top: '20px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 9999,
+            maxWidth: 'calc(100vw - 32px)',
+            background: 'linear-gradient(135deg, #10b981, #059669)',
+            color: '#ffffff',
+            padding: '10px 20px',
+            borderRadius: '30px',
+            fontSize: '0.85rem',
+            fontWeight: 'bold',
+            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.5), 0 0 12px rgba(16, 185, 129, 0.4)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px'
+          }}
+        >
           <Check size={16} />
           <span>{toastMessage}</span>
         </div>
@@ -210,6 +251,27 @@ export default function CreatorLinkHub({ onOpenDeck, onGoToBuilder }) {
             <span>@LoreweaverMTG</span>
           </a>
 
+          <a
+            href="https://www.instagram.com/loreweavermtg"
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: '5px 12px',
+              borderRadius: '20px',
+              background: 'rgba(28, 15, 53, 0.8)',
+              border: '1px solid rgba(192, 132, 252, 0.4)',
+              color: '#ffffff',
+              textDecoration: 'none',
+              fontWeight: '600'
+            }}
+          >
+            <Camera size={13} color="#ec4899" />
+            <span>@loreweavermtg</span>
+          </a>
+
           <button
             onClick={handleShareLink}
             style={{
@@ -251,22 +313,38 @@ export default function CreatorLinkHub({ onOpenDeck, onGoToBuilder }) {
           gap: '8px',
           flexWrap: 'wrap'
         }}>
-          <span style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '5px',
-            fontSize: '0.74rem',
-            fontWeight: 'bold',
-            padding: '3px 10px',
-            borderRadius: '20px',
-            background: 'linear-gradient(135deg, #f59e0b, #ef4444)',
-            color: '#ffffff',
-            textTransform: 'uppercase',
-            letterSpacing: '0.5px'
-          }}>
-            <Flame size={12} />
-            <span>Today's Video Deck</span>
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+            <span style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              fontSize: '0.74rem',
+              fontWeight: 'bold',
+              padding: '3px 10px',
+              borderRadius: '20px',
+              background: 'linear-gradient(135deg, #f59e0b, #ef4444)',
+              color: '#ffffff',
+              textTransform: 'uppercase',
+              letterSpacing: '0.5px'
+            }}>
+              <Flame size={12} />
+              <span>Today's Video Deck</span>
+            </span>
+
+            {featuredDeck.episode && (
+              <span style={{
+                fontSize: '0.72rem',
+                color: '#e9d5ff',
+                fontWeight: '600',
+                background: 'rgba(147, 51, 234, 0.28)',
+                padding: '3px 9px',
+                borderRadius: '12px',
+                border: '1px solid rgba(192, 132, 252, 0.45)'
+              }}>
+                {featuredDeck.episode}
+              </span>
+            )}
+          </div>
 
           <span style={{
             fontSize: '0.78rem',
@@ -294,10 +372,58 @@ export default function CreatorLinkHub({ onOpenDeck, onGoToBuilder }) {
           fontSize: '0.9rem',
           color: '#c084fc',
           fontWeight: '600',
-          marginBottom: '8px'
+          marginBottom: '6px'
         }}>
           {featuredDeck.title}
         </div>
+
+        {(featuredDeck.edhrecRank || featuredDeck.bracketLabel) && (
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            flexWrap: 'wrap',
+            fontSize: '0.74rem',
+            color: '#cbd5e1',
+            marginBottom: '8px'
+          }}>
+            {featuredDeck.edhrecRank && (
+              <span style={{
+                padding: '2px 8px',
+                borderRadius: '10px',
+                background: 'rgba(245, 158, 11, 0.14)',
+                border: '1px solid rgba(245, 158, 11, 0.35)',
+                color: '#fcd34d',
+                fontWeight: '600'
+              }}>
+                EDHREC {featuredDeck.edhrecRank}
+              </span>
+            )}
+            {featuredDeck.bracketLabel && (
+              <span style={{
+                padding: '2px 8px',
+                borderRadius: '10px',
+                background: 'rgba(15, 23, 42, 0.55)',
+                border: '1px solid rgba(148, 163, 184, 0.25)',
+                color: '#e2e8f0',
+                fontWeight: '500'
+              }}>
+                {featuredDeck.bracketLabel}
+              </span>
+            )}
+          </div>
+        )}
+
+        {featuredDeck.hook && (
+          <p style={{
+            fontSize: '0.84rem',
+            fontStyle: 'italic',
+            color: '#f8fafc',
+            margin: '0 0 8px 0'
+          }}>
+            &ldquo;{featuredDeck.hook}&rdquo;
+          </p>
+        )}
 
         <p style={{
           fontSize: '0.82rem',
@@ -312,6 +438,7 @@ export default function CreatorLinkHub({ onOpenDeck, onGoToBuilder }) {
         <div style={{ display: 'flex', gap: '10px', flexDirection: 'column' }}>
           {/* Primary Buy on Mana Pool */}
           <button
+            type="button"
             onClick={(e) => handleBuyDeck(featuredDeck, e)}
             className="btn"
             style={{
@@ -340,14 +467,79 @@ export default function CreatorLinkHub({ onOpenDeck, onGoToBuilder }) {
             ) : (
               <>
                 <ShoppingCart size={16} />
-                <span>⚡ Buy on Mana Pool ({featuredDeck.budgetLabel})</span>
+                <span>⚡ Buy on Mana Pool — {featuredDeck.budgetLabel}</span>
               </>
             )}
           </button>
 
+          <div style={{
+            textAlign: 'center',
+            fontSize: '0.7rem',
+            color: '#94a3b8',
+            marginTop: '-4px'
+          }}>
+            Supports the free app via 5% affiliate, zero extra cost
+          </div>
+
+          {/* Export Buttons Row: Moxfield & Archidekt */}
+          {(featuredDeck.moxfieldExport || featuredDeck.archidektExport) && (
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              {featuredDeck.moxfieldExport && (
+                <button
+                  type="button"
+                  onClick={() => handleCopyExport('moxfield', 'Moxfield', featuredDeck.moxfieldExport)}
+                  style={{
+                    flex: '1 1 140px',
+                    padding: '8px 12px',
+                    fontSize: '0.8rem',
+                    fontWeight: '600',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '6px',
+                    cursor: 'pointer',
+                    borderRadius: '10px',
+                    border: copiedFormat === 'moxfield' ? '1px solid #22c55e' : '1px solid rgba(192, 132, 252, 0.35)',
+                    background: copiedFormat === 'moxfield' ? 'rgba(34, 197, 94, 0.18)' : 'rgba(28, 15, 53, 0.72)',
+                    color: copiedFormat === 'moxfield' ? '#4ade80' : '#e9d5ff'
+                  }}
+                >
+                  {copiedFormat === 'moxfield' ? <Check size={14} /> : <Copy size={14} />}
+                  <span>{copiedFormat === 'moxfield' ? 'Copied Moxfield' : 'Copy Moxfield'}</span>
+                </button>
+              )}
+
+              {featuredDeck.archidektExport && (
+                <button
+                  type="button"
+                  onClick={() => handleCopyExport('archidekt', 'Archidekt', featuredDeck.archidektExport)}
+                  style={{
+                    flex: '1 1 140px',
+                    padding: '8px 12px',
+                    fontSize: '0.8rem',
+                    fontWeight: '600',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '6px',
+                    cursor: 'pointer',
+                    borderRadius: '10px',
+                    border: copiedFormat === 'archidekt' ? '1px solid #22c55e' : '1px solid rgba(192, 132, 252, 0.35)',
+                    background: copiedFormat === 'archidekt' ? 'rgba(34, 197, 94, 0.18)' : 'rgba(28, 15, 53, 0.72)',
+                    color: copiedFormat === 'archidekt' ? '#4ade80' : '#e9d5ff'
+                  }}
+                >
+                  {copiedFormat === 'archidekt' ? <Check size={14} /> : <Copy size={14} />}
+                  <span>{copiedFormat === 'archidekt' ? 'Copied Archidekt' : 'Copy Archidekt'}</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Secondary View on Loreweaver */}
           {onOpenDeck && (
             <button
+              type="button"
               onClick={() => onOpenDeck(featuredDeck.params)}
               className="btn btn-secondary"
               style={{
@@ -370,6 +562,59 @@ export default function CreatorLinkHub({ onOpenDeck, onGoToBuilder }) {
               <span>View & Goldfish 100 Cards on Loreweaver</span>
               <ArrowRight size={14} color="#bb8fdf" />
             </button>
+          )}
+
+          {/* Inline Expandable Full 100-Card List */}
+          {(featuredDeck.decklistText || featuredDeck.manapoolExport) && (
+            <div>
+              <button
+                type="button"
+                aria-expanded={showFullList}
+                aria-controls="featured-deck-full-list"
+                onClick={() => setShowFullList((prev) => !prev)}
+                style={{
+                  width: '100%',
+                  padding: '8px 12px',
+                  fontSize: '0.8rem',
+                  fontWeight: '600',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '6px',
+                  cursor: 'pointer',
+                  borderRadius: '10px',
+                  border: '1px dashed rgba(192, 132, 252, 0.45)',
+                  background: 'rgba(15, 7, 33, 0.65)',
+                  color: '#c084fc'
+                }}
+              >
+                {showFullList ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                <span>{showFullList ? 'Hide Full 100-Card List' : 'View Full 100-Card List'}</span>
+              </button>
+
+              {showFullList && (
+                <pre
+                  id="featured-deck-full-list"
+                  style={{
+                    marginTop: '8px',
+                    marginBottom: 0,
+                    padding: '12px',
+                    maxHeight: '320px',
+                    overflowY: 'auto',
+                    borderRadius: '10px',
+                    background: 'rgba(15, 7, 33, 0.92)',
+                    border: '1px solid rgba(192, 132, 252, 0.3)',
+                    color: '#e2e8f0',
+                    fontSize: '0.76rem',
+                    lineHeight: '1.45',
+                    whiteSpace: 'pre-wrap',
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
+                  }}
+                >
+                  {featuredDeck.decklistText || featuredDeck.manapoolExport}
+                </pre>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -476,7 +721,7 @@ export default function CreatorLinkHub({ onOpenDeck, onGoToBuilder }) {
                 fontWeight: selectedFilter === 'budget' ? 'bold' : 'normal'
               }}
             >
-              Under $50
+              Budget (&lt;$100)
             </button>
           </div>
         </div>
@@ -499,8 +744,8 @@ export default function CreatorLinkHub({ onOpenDeck, onGoToBuilder }) {
               }}
             >
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '2px' }}>
-                  <span style={{ fontWeight: 'bold', fontSize: '0.92rem', color: '#ffffff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '2px' }}>
+                  <span style={{ fontWeight: 'bold', fontSize: '0.92rem', color: '#ffffff' }}>
                     {deck.commander}
                   </span>
                   <span style={{
