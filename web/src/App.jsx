@@ -1044,6 +1044,60 @@ function App() {
                   </div>
                 )}
 
+                {/* 1b. Plan Coherence & Orphan Diagnostics (Synergy Engine v2) */}
+                {backendAnalysis?.coherence && (
+                  <div className="card" style={{ border: '1px solid rgba(56, 189, 248, 0.4)' }}>
+                    <div className="form-label" style={{ color: '#38bdf8', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                      <span>🕸️ Plan Coherence (Producer / Consumer Graph)</span>
+                      <span style={{ fontSize: '0.8rem', color: 'var(--text-white)', fontWeight: 'bold' }}>
+                        {backendAnalysis.coherence.coherence_pct}% connected
+                      </span>
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px', marginTop: '10px' }}>
+                      <div style={{ backgroundColor: 'var(--bg-input)', padding: '10px', borderRadius: '8px', textAlign: 'center' }}>
+                        <div style={{ fontSize: '1.25rem', fontWeight: 'bold', color: '#38bdf8' }}>
+                          {backendAnalysis.coherence.coherence_pct}%
+                        </div>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--text-accent)' }}>
+                          {backendAnalysis.coherence.connected_count}/{backendAnalysis.coherence.nonland_count} Nonlands Connected
+                        </div>
+                      </div>
+                      <div style={{ backgroundColor: 'var(--bg-input)', padding: '10px', borderRadius: '8px', textAlign: 'center' }}>
+                        <div style={{ fontSize: '1.25rem', fontWeight: 'bold', color: 'var(--color-green)' }}>
+                          {backendAnalysis.coherence.direct_commander_edges_pct}%
+                        </div>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--text-accent)' }}>
+                          Direct Commander Edges
+                        </div>
+                      </div>
+                      <div style={{ backgroundColor: 'var(--bg-input)', padding: '10px', borderRadius: '8px', textAlign: 'center' }}>
+                        <div style={{ fontSize: '1.25rem', fontWeight: 'bold', color: backendAnalysis.coherence.orphan_count > 12 ? 'var(--color-orange)' : 'var(--text-white)' }}>
+                          {backendAnalysis.coherence.orphan_count}
+                        </div>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--text-accent)' }}>
+                          Orphan Cards (0 Plan Edges)
+                        </div>
+                      </div>
+                    </div>
+                    {Array.isArray(backendAnalysis.coherence.orphans) && backendAnalysis.coherence.orphans.length > 0 && (
+                      <div style={{ marginTop: '10px' }}>
+                        <div style={{ fontSize: '0.75rem', color: 'var(--text-accent)', marginBottom: '6px' }}>
+                          Orphans (standalone role cards or zero-edge filler){typeof backendAnalysis.coherence.synergy_orphan_count === 'number' ? ` · ${backendAnalysis.coherence.synergy_orphan_count} in synergy slots` : ''}:
+                        </div>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                          {backendAnalysis.coherence.orphans.map((orphanName, i) => (
+                            <CardTooltip key={i} name={orphanName}>
+                              <span style={{ backgroundColor: 'rgba(230, 126, 34, 0.14)', color: 'var(--color-orange)', border: '1px solid rgba(230, 126, 34, 0.35)', padding: '3px 8px', borderRadius: '6px', fontSize: '0.76rem', cursor: 'pointer' }}>
+                                {orphanName}
+                              </span>
+                            </CardTooltip>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* 2. Tactical Cut Recommendations & 1-Click Swap */}
                 {backendAnalysis?.cuts?.length > 0 && (
                   <div className="card" style={{ border: '1px solid var(--color-orange)', backgroundColor: 'rgba(230, 126, 34, 0.05)' }}>

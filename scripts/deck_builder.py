@@ -31,7 +31,10 @@ try:
     )
     from scripts.synergy_engine import (
         compile_card_vector,
+        evaluate_directed_edges,
         evaluate_pairwise_synergy,
+        compute_marginal_graph_gain,
+        compute_plan_coherence,
         has_counter_plan,
         score_commander_payoff_alignment,
         is_spell_redirect_search_commander,
@@ -52,7 +55,10 @@ except ImportError:
     )
     from synergy_engine import (
         compile_card_vector,
+        evaluate_directed_edges,
         evaluate_pairwise_synergy,
+        compute_marginal_graph_gain,
+        compute_plan_coherence,
         has_counter_plan,
         score_commander_payoff_alignment,
         is_spell_redirect_search_commander,
@@ -3411,6 +3417,36 @@ def build_deck(
     # Reserve conservative allowance for lands when enforcing total deck budget
     land_reserve = cfg["target_lands"] * (0.30 if budget == "ultra_budget" else (0.50 if budget == "budget" else 1.50)) if enforce_running_budget else 0.0
 
+    # Track live producer/consumer event counts for v2 greedy marginal-gain selection
+    vec_cache: dict[str, Any] = {primary_commander["name"].lower(): primary_cmd_vec}
+    deck_produces: dict[str, float] = {}
+    deck_consumes: dict[str, float] = {}
+    deck_prod_counts: dict[str, int] = {}
+    deck_cons_counts: dict[str, int] = {}
+
+    def _get_vec(card_obj: dict[str, Any]) -> Any:
+        nl_key = card_obj["name"].lower()
+        v = vec_cache.get(nl_key)
+        if v is None:
+            v = compile_card_vector(card_obj)
+            vec_cache[nl_key] = v
+        return v
+
+    def _register_vec_events(v: Any) -> None:
+        for ev, w in v.produces.items():
+            if ev in v.innate_produces and not ev.startswith("tribal:"):
+                continue
+            deck_produces[ev] = deck_produces.get(ev, 0.0) + min(1.5, w)
+            deck_prod_counts[ev] = deck_prod_counts.get(ev, 0) + 1
+        for ev, w in v.consumes.items():
+            deck_consumes[ev] = deck_consumes.get(ev, 0.0) + min(1.5, w)
+            deck_cons_counts[ev] = deck_cons_counts.get(ev, 0) + 1
+
+    _register_vec_events(primary_cmd_vec)
+    for partner_cmd in commanders[1:]:
+        _register_vec_events(_get_vec(partner_cmd))
+    primary_core_events = set(primary_cmd_vec.consumes.keys()) | (set(primary_cmd_vec.produces.keys()) - primary_cmd_vec.innate_produces)
+
     def add_card(card: dict[str, Any], role: str, enforce_budget_cap: bool = True) -> bool:
         nonlocal running_price
         nl = card["name"].lower()
@@ -3443,6 +3479,8 @@ def build_deck(
         deck_cards[nl] = card
         categorized[role].append(card)
         running_price += eff_p
+        if role != "lands":
+            _register_vec_events(_get_vec(card))
         return True
 
     # Format staple ramp (Sol Ring, Arcane Signet) for Brackets 2-5
@@ -3662,37 +3700,42 @@ def build_deck(
                     role = "ramp" if "ramp" in roles else ("draw" if "draw" in roles else "removal")
                     add_card(card, role)
 
-    # 6. Fill Role Quotas from Filtered Pool with Logarithmic Price Friction
+    # 6. Fill Role Quotas via v2 Deterministic Greedy Marginal-Gain Selection
     candidate_names = [c["name"] for c in filtered_pool]
     prices_map = get_bulk_prices(conn, candidate_names)
+    weave_beta = WEAVE_BUDGET_BETA_MAP.get(budget, 1.0)
 
+    # Precompute static candidate metadata & vectors + commander directed edges once; live deck gain updates after EVERY pick
+    candidate_meta: list[tuple[dict[str, Any], set[str], float, float, float, float, int, str]] = []
+    cmd_edge_cache: dict[str, Any] = {}
     scored_candidates = []
     for c in filtered_pool:
-        if c["name"].lower() in deck_cards:
+        nl = c["name"].lower()
+        if nl in deck_cards:
             continue
         roles = classify_card_role(c)
         if "land" in roles:
             continue
+        cvec = _get_vec(c)
+        cmd_edge_cache[nl] = evaluate_directed_edges(cvec, primary_cmd_vec, is_commander=True)
         raw_score, mech_score = score_synergy(
             c, primary_commander, prompt_tokens, preferred_win_con, bracket,
             intents=intents, cmd_vec=primary_cmd_vec, archetypes=detected_archetypes,
             return_breakdown=True
         )
         c_price = prices_map.get(c["name"], DEFAULT_SENTINEL_PRICE)
+        penalty = 1.0 if budget == "unlimited" else calculate_price_penalty(c_price, beta=weave_beta)
+        raw_spice = calculate_spice_bonus(c.get("edhrec_rank")) if budget != "unlimited" else 1.0
+        effective_spice = 1.0 + 0.25 * (raw_spice - 1.0)
         if budget == "unlimited":
-            final_score = raw_score
+            static_score = raw_score
+        elif mech_score > 0.0:
+            static_score = (float(raw_score) * effective_spice) / penalty
         else:
-            # Apply spice multiplier ONLY to cards with real mechanical/archetype synergy
-            # so zero-synergy filler doesn't get boosted ahead of on-archetype cards.
-            weave_beta = WEAVE_BUDGET_BETA_MAP.get(budget, 1.0)
-            penalty = calculate_price_penalty(c_price, beta=weave_beta)
-            if mech_score > 0.0:
-                raw_spice = calculate_spice_bonus(c.get("edhrec_rank"))
-                effective_spice = 1.0 + 0.25 * (raw_spice - 1.0)
-                final_score = (float(raw_score) * effective_spice) / penalty
-            else:
-                final_score = float(raw_score) / (penalty * 1.5)
-        scored_candidates.append((final_score, c, roles))
+            static_score = float(raw_score) / (penalty * 1.5)
+        rank_tie = int(c.get("edhrec_rank") or 99999)
+        candidate_meta.append((c, roles, float(raw_score), float(mech_score), float(penalty), float(effective_spice), rank_tie, nl))
+        scored_candidates.append((static_score, c, roles))
 
     scored_candidates.sort(key=lambda x: x[0], reverse=True)
 
@@ -3701,14 +3744,104 @@ def build_deck(
     def get_pw_count() -> int:
         return sum(1 for c in deck_cards.values() if "planeswalker" in c.get("type_line", "").lower())
 
+    def _greedy_pick(
+        role: str,
+        stop_fn: Any,
+        eligibility_fn: Any,
+        score_adjust_fn: Any = None,
+        apply_orphan_penalty: bool = False,
+        on_picked_fn: Any = None,
+        enforce_budget_cap: bool = True,
+    ) -> int:
+        """Repeatedly pick the highest marginal-gain legal candidate, recomputing against live deck events."""
+        picked = 0
+        rejected: set[str] = set()
+        # Keep only eligible candidates once per role pass for speed, then re-check dynamic limits inside loop
+        active_meta = [
+            m for m in candidate_meta
+            if m[7] not in deck_cards and eligibility_fn(m[0], m[1])
+        ]
+        while not stop_fn():
+            best_key = None
+            best_card = None
+            best_mech_score = 0.0
+            rem_budget_headroom = (budget_total_target - land_reserve - running_price) if (enforce_running_budget and enforce_budget_cap) else None
+            for c, roles, raw_score, mech_score, penalty, effective_spice, rank_tie, nl in active_meta:
+                if nl in deck_cards or nl in rejected:
+                    continue
+                if rem_budget_headroom is not None:
+                    raw_cp = prices_map.get(c["name"], DEFAULT_SENTINEL_PRICE)
+                    eff_cp = 0.25 if raw_cp == DEFAULT_SENTINEL_PRICE else float(raw_cp)
+                    if eff_cp > rem_budget_headroom:
+                        continue
+                if not eligibility_fn(c, roles):
+                    continue
+                cvec = _get_vec(c)
+                mg = compute_marginal_graph_gain(
+                    cand_vec=cvec,
+                    cmd_vec=primary_cmd_vec,
+                    deck_produces=deck_produces,
+                    deck_consumes=deck_consumes,
+                    role=role,
+                    has_mech_signal=(mech_score > 0.0),
+                    apply_orphan_penalty=(apply_orphan_penalty and bracket < 5),
+                    deck_prod_counts=deck_prod_counts,
+                    deck_cons_counts=deck_cons_counts,
+                    cmd_edge_result=cmd_edge_cache.get(nl),
+                    compute_reason=False,
+                    core_events=primary_core_events,
+                )
+                graph_term = mg["marginal_score"] if bracket < 5 else (0.15 * mg["marginal_score"])
+                combined = raw_score + (0.55 * graph_term)
+                if budget == "unlimited":
+                    eff_score = combined
+                elif mech_score > 0.0 or mg["has_cmd_edge"] or mg["has_deck_edge"]:
+                    eff_score = (combined * effective_spice) / penalty if combined >= 0.0 else combined * max(1.0, penalty)
+                else:
+                    eff_score = (combined / (penalty * 1.5)) if combined >= 0.0 else (combined * (penalty * 1.5))
+                if score_adjust_fn is not None:
+                    eff_score = score_adjust_fn(eff_score, c)
+                key = (-round(eff_score, 6), rank_tie, nl)
+                if best_key is None or key < best_key:
+                    best_key = key
+                    best_card = c
+                    best_mech_score = mech_score
+            if best_card is None:
+                break
+            best_nl = best_card["name"].lower()
+            # Compute reason BEFORE add_card so counts never self-count best_card and has_mech_signal is exact
+            best_mg = compute_marginal_graph_gain(
+                cand_vec=_get_vec(best_card),
+                cmd_vec=primary_cmd_vec,
+                deck_produces=deck_produces,
+                deck_consumes=deck_consumes,
+                role=role,
+                has_mech_signal=(best_mech_score > 0.0),
+                apply_orphan_penalty=(apply_orphan_penalty and bracket < 5),
+                deck_prod_counts=deck_prod_counts,
+                deck_cons_counts=deck_cons_counts,
+                cmd_edge_result=cmd_edge_cache.get(best_nl),
+                compute_reason=True,
+                core_events=primary_core_events,
+            )
+            if add_card(best_card, role, enforce_budget_cap=enforce_budget_cap):
+                best_card["selection_reason"] = best_mg["reason"]
+                best_card["graph_edges"] = best_mg["matched_events"]
+                best_card["is_plan_orphan"] = best_mg["is_orphan"]
+                picked += 1
+                if on_picked_fn is not None:
+                    on_picked_fn(best_card)
+            else:
+                rejected.add(best_nl)
+        return picked
+
     # Fill Ramp quota
-    for score, card, roles in scored_candidates:
-        if len(categorized["ramp"]) >= cfg["target_ramp"]:
-            break
-        if "ramp" in roles:
-            if "planeswalker" in card.get("type_line", "").lower() and get_pw_count() >= 2:
-                continue
-            add_card(card, "ramp")
+    _greedy_pick(
+        role="ramp",
+        stop_fn=lambda: len(categorized["ramp"]) >= cfg["target_ramp"],
+        eligibility_fn=lambda card, roles: "ramp" in roles and not ("planeswalker" in card.get("type_line", "").lower() and get_pw_count() >= 2),
+        apply_orphan_penalty=False,
+    )
 
     # Fill Win Con quota if WIN_CON_PACKAGES fell short due to budget or custom bans
     if len(categorized["win_con"]) < cfg["target_win_con"]:
@@ -3733,37 +3866,36 @@ def build_deck(
                     return True
             return "trample" in ol or "extra combat" in ol or "additional combat" in ol or ("creature" in tl and cmc_v >= 5)
 
-        for score, card, roles in scored_candidates:
-            if len(categorized["win_con"]) >= cfg["target_win_con"]:
-                break
-            if matches_win_con_mode(card, preferred_win_con):
-                add_card(card, "win_con")
+        _greedy_pick(
+            role="win_con",
+            stop_fn=lambda: len(categorized["win_con"]) >= cfg["target_win_con"],
+            eligibility_fn=lambda card, roles: matches_win_con_mode(card, preferred_win_con),
+            apply_orphan_penalty=False,
+        )
 
         # Second-pass general finisher fallback only if archetype-specific pass still needs a slot
         if len(categorized["win_con"]) < cfg["target_win_con"]:
-            for score, card, roles in scored_candidates:
-                if len(categorized["win_con"]) >= cfg["target_win_con"]:
-                    break
-                oracle_lower = (card.get("oracle_text") or "").lower()
-                cmc_val = float(card.get("cmc") or 0.0)
-                if (
+            _greedy_pick(
+                role="win_con",
+                stop_fn=lambda: len(categorized["win_con"]) >= cfg["target_win_con"],
+                eligibility_fn=lambda card, roles: (
                     "win_con" in roles
-                    or cmc_val >= 5
-                    or "trample" in oracle_lower
-                    or "each opponent loses" in oracle_lower
-                    or "damage to each opponent" in oracle_lower
-                    or "win the game" in oracle_lower
-                ):
-                    add_card(card, "win_con")
+                    or float(card.get("cmc") or 0.0) >= 5
+                    or "trample" in (card.get("oracle_text") or "").lower()
+                    or "each opponent loses" in (card.get("oracle_text") or "").lower()
+                    or "damage to each opponent" in (card.get("oracle_text") or "").lower()
+                    or "win the game" in (card.get("oracle_text") or "").lower()
+                ),
+                apply_orphan_penalty=False,
+            )
 
     # Fill Draw quota
-    for score, card, roles in scored_candidates:
-        if len(categorized["draw"]) >= cfg["target_draw"]:
-            break
-        if "draw" in roles:
-            if "planeswalker" in card.get("type_line", "").lower() and get_pw_count() >= 3:
-                continue
-            add_card(card, "draw")
+    _greedy_pick(
+        role="draw",
+        stop_fn=lambda: len(categorized["draw"]) >= cfg["target_draw"],
+        eligibility_fn=lambda card, roles: "draw" in roles and not ("planeswalker" in card.get("type_line", "").lower() and get_pw_count() >= 3),
+        apply_orphan_penalty=False,
+    )
 
     # Fill Removal quota (rank by synergy + efficiency/flexibility quality so Terminate/Bedevil/Chaos Warp/Vandalblast beat Murder)
     def _removal_quality_bonus(card_obj: dict[str, Any]) -> float:
@@ -3806,23 +3938,17 @@ def build_deck(
         bonus = _removal_quality_bonus(card_obj)
         if budget == "unlimited":
             return base_score + bonus
-        weave_beta = WEAVE_BUDGET_BETA_MAP.get(budget, 1.0)
         c_p = prices_map.get(card_obj["name"], DEFAULT_SENTINEL_PRICE)
         pen = calculate_price_penalty(c_p, beta=weave_beta)
         return base_score + (bonus / max(1.0, pen * 0.75))
 
-    removal_candidates = [
-        (_removal_sort_key(score, card), card, roles)
-        for score, card, roles in scored_candidates
-        if "removal" in roles
-    ]
-    removal_candidates.sort(key=lambda item: item[0], reverse=True)
-    for _, card, roles in removal_candidates:
-        if len(categorized["removal"]) >= cfg["target_removal"]:
-            break
-        if "planeswalker" in card.get("type_line", "").lower() and get_pw_count() >= 5:
-            continue
-        add_card(card, "removal")
+    _greedy_pick(
+        role="removal",
+        stop_fn=lambda: len(categorized["removal"]) >= cfg["target_removal"],
+        eligibility_fn=lambda card, roles: "removal" in roles and not ("planeswalker" in card.get("type_line", "").lower() and get_pw_count() >= 5),
+        score_adjust_fn=_removal_sort_key,
+        apply_orphan_penalty=False,
+    )
 
     # Priority Drafting for Planeswalker Theme & Multi-Activation Engine
     target_nonlands = 100 - num_commanders - cfg["target_lands"]
@@ -3938,15 +4064,14 @@ def build_deck(
                     hu_count += 1
                     current_nonlands += 1
 
-    # Fill Synergy core with top remaining cards (accounting for single or partner commanders)
-    for score, card, roles in scored_candidates:
-        if current_nonlands >= target_nonlands:
-            break
-        if intents.get("is_planeswalker_theme") and "planeswalker" in card.get("type_line", "").lower():
-            if get_pw_count() >= max_pw_quota:
-                continue
-        if add_card(card, "synergy"):
-            current_nonlands += 1
+    # Fill Synergy core via v2 greedy marginal-gain selection (with strong orphan penalty for zero-edge filler)
+    _greedy_pick(
+        role="synergy",
+        stop_fn=lambda: sum(len(v) for k, v in categorized.items() if k != "lands") >= target_nonlands,
+        eligibility_fn=lambda card, roles: not (intents.get("is_planeswalker_theme") and "planeswalker" in card.get("type_line", "").lower() and get_pw_count() >= max_pw_quota),
+        apply_orphan_penalty=True,
+    )
+    current_nonlands = sum(len(v) for k, v in categorized.items() if k != "lands")
 
     # Safety Guarantee: Enforce Planeswalker quota if non-planeswalkers filled slots early
     if intents.get("is_planeswalker_theme"):
@@ -3989,20 +4114,50 @@ def build_deck(
                     current_nonlands += 1
 
     # Budget Reconciliation: if running_price + adapted basic-land floor exceeds budget cap, swap highest-priced
-    # non-floor nonland cards with cheaper unused legal nonland cards until within budget (preserves 100 cards).
+    # low-coherence/non-floor nonland cards with cheap ON-PLAN unused legal nonland cards first (preserves 100 cards).
     adapted_land_count = max(cfg["target_lands"], 100 - num_commanders - len(deck_cards))
     land_floor_cost = adapted_land_count * 0.10
     if enforce_running_budget and (running_price + land_floor_cost > budget_total_target):
-        cheap_repls = [
-            c for c in sorted(
-                filtered_pool,
-                key=lambda card_obj: float(prices_map.get(card_obj["name"], DEFAULT_SENTINEL_PRICE))
+        pre_coh = compute_plan_coherence(
+            primary_commander, categorized, detected_archetypes,
+            vec_cache=vec_cache, partner_commanders=commanders[1:],
+        )
+        pre_orphans = set(pre_coh["orphans"])
+        meta_mech_map = {m[7]: m[3] for m in candidate_meta}
+        meta_raw_map = {m[7]: m[2] for m in candidate_meta}
+
+        def _repl_sort_key(card_obj: dict[str, Any]) -> tuple[int, float, float, str]:
+            nl_r = card_obj["name"].lower()
+            p_r = float(prices_map.get(card_obj["name"], DEFAULT_SENTINEL_PRICE))
+            mg_r = compute_marginal_graph_gain(
+                cand_vec=_get_vec(card_obj),
+                cmd_vec=primary_cmd_vec,
+                deck_produces=deck_produces,
+                deck_consumes=deck_consumes,
+                role="synergy",
+                has_mech_signal=(meta_mech_map.get(nl_r, 0.0) > 0.0),
+                apply_orphan_penalty=False,
+                cmd_edge_result=cmd_edge_cache.get(nl_r),
+                compute_reason=False,
+                core_events=primary_core_events,
             )
-            if c["name"].lower() not in deck_cards
-            and c["name"].lower() not in commander_names_lower
-            and "land" not in classify_card_role(c)
-            and float(prices_map.get(c["name"], DEFAULT_SENTINEL_PRICE)) < DEFAULT_SENTINEL_PRICE
-        ]
+            on_plan = 0 if (mg_r["has_cmd_edge"] or mg_r["has_deck_edge"]) else 1
+            return (on_plan, round(p_r, 2), -meta_raw_map.get(nl_r, 0.0), nl_r)
+
+        max_removable_p = max(
+            (_effective_card_price(ex) for rn in ("synergy", "win_con", "draw", "removal", "ramp") for ex in categorized[rn]),
+            default=0.0,
+        )
+        cheap_repls = sorted(
+            (
+                c_cand for c_cand in filtered_pool
+                if c_cand["name"].lower() not in deck_cards
+                and c_cand["name"].lower() not in commander_names_lower
+                and "land" not in classify_card_role(c_cand)
+                and float(prices_map.get(c_cand["name"], DEFAULT_SENTINEL_PRICE)) < min(DEFAULT_SENTINEL_PRICE, max_removable_p)
+            ),
+            key=_repl_sort_key,
+        )
         repl_idx = 0
         for protect_floor in (True, False):
             while (running_price + land_floor_cost > budget_total_target) and repl_idx < len(cheap_repls):
@@ -4011,27 +4166,34 @@ def build_deck(
                 repl_nl = repl["name"].lower()
                 if repl_nl in deck_cards or repl_nl in commander_names_lower:
                     continue
+                if intents.get("is_planeswalker_theme") and "planeswalker" in repl.get("type_line", "").lower() and get_pw_count() >= max_pw_quota:
+                    continue
                 repl_p = _effective_card_price(repl)
-                # Find priciest removable card (prefer non-floor non-synergy? No, prefer win_con/synergy/draw/removal/ramp)
-                removable: list[tuple[float, str, dict[str, Any]]] = []
+                # Prefer removing priciest non-floor orphan/low-synergy cards first
+                removable: list[tuple[int, float, str, dict[str, Any]]] = []
                 for role_name in ("synergy", "win_con", "draw", "removal", "ramp"):
                     for existing in categorized[role_name]:
                         if protect_floor and existing["name"].lower() in floor_card_names:
                             continue
                         ex_p = _effective_card_price(existing)
                         if ex_p > repl_p + 0.01:
-                            removable.append((ex_p, role_name, existing))
+                            ex_orphan = 0 if existing["name"] in pre_orphans else 1
+                            removable.append((ex_orphan, -ex_p, role_name, existing))
                 if not removable:
                     break
-                removable.sort(key=lambda item: item[0], reverse=True)
-                old_p, old_role, old_card = removable[0]
+                removable.sort(key=lambda item: (item[0], item[1]))
+                _, neg_old_p, old_role, old_card = removable[0]
+                old_p = -neg_old_p
                 categorized[old_role].remove(old_card)
                 deck_cards.pop(old_card["name"].lower(), None)
                 running_price = max(0.0, running_price - old_p)
                 repl["price"] = prices_map.get(repl["name"], get_card_price(conn, repl["name"]))
+                repl.pop("selection_reason", None)
+                repl.pop("graph_edges", None)
                 deck_cards[repl_nl] = repl
                 categorized[old_role].append(repl)
                 running_price += repl_p
+                _register_vec_events(_get_vec(repl))
 
     # 7. Assemble Lands (Adaptive target_lands for 100-card invariant guarantee)
     spells = [c for c in deck_cards.values() if "land" not in classify_card_role(c)]
@@ -4075,10 +4237,64 @@ def build_deck(
 
     categorized["lands"] = lands
 
-    # 8. Compute Deck Statistics, Pricing & Hypergeometric Consistency
+    # 8. Compute Deck Statistics, Pricing, Plan Coherence & Hypergeometric Consistency
     full_decklist_cards = commanders + list(deck_cards.values()) + lands
     all_deck_names = [c["name"] for c in full_decklist_cards]
     final_prices_map = get_bulk_prices(conn, all_deck_names)
+
+    # Recompute exact final event counts so backfilled selection_reason reflects the final 100-card deck
+    deck_produces.clear()
+    deck_consumes.clear()
+    deck_prod_counts.clear()
+    deck_cons_counts.clear()
+    _register_vec_events(primary_cmd_vec)
+    for partner_cmd in commanders[1:]:
+        _register_vec_events(_get_vec(partner_cmd))
+    for role_name in ("ramp", "draw", "removal", "win_con", "synergy"):
+        for c in categorized[role_name]:
+            _register_vec_events(_get_vec(c))
+
+    # Backfill explainable selection_reason / graph_edges for Step 4/4.5/4.8 locked, reconciled, or orphan-flipped cards
+    coherence_report = compute_plan_coherence(
+        primary_commander, categorized, detected_archetypes,
+        vec_cache=vec_cache, partner_commanders=commanders[1:],
+    )
+    orphan_set = set(coherence_report["orphans"])
+    for role_name in ("ramp", "draw", "removal", "win_con", "synergy"):
+        for c in categorized[role_name]:
+            final_is_orphan = c["name"] in orphan_set
+            if not c.get("selection_reason") or c.get("is_plan_orphan") != final_is_orphan:
+                cvec = _get_vec(c)
+                # Exclude card's own counts when explaining its synergy with the rest of the deck
+                adj_prod = dict(deck_produces)
+                adj_cons = dict(deck_consumes)
+                adj_pcnt = dict(deck_prod_counts)
+                adj_ccnt = dict(deck_cons_counts)
+                for ev, w in cvec.produces.items():
+                    if ev in cvec.innate_produces and not ev.startswith("tribal:"):
+                        continue
+                    adj_prod[ev] = max(0.0, adj_prod.get(ev, 0.0) - min(1.5, w))
+                    adj_pcnt[ev] = max(0, adj_pcnt.get(ev, 0) - 1)
+                for ev, w in cvec.consumes.items():
+                    adj_cons[ev] = max(0.0, adj_cons.get(ev, 0.0) - min(1.5, w))
+                    adj_ccnt[ev] = max(0, adj_ccnt.get(ev, 0) - 1)
+                mg = compute_marginal_graph_gain(
+                    cand_vec=cvec,
+                    cmd_vec=primary_cmd_vec,
+                    deck_produces=adj_prod,
+                    deck_consumes=adj_cons,
+                    role=role_name,
+                    has_mech_signal=(c["name"].lower() in floor_card_names),
+                    apply_orphan_penalty=False,
+                    deck_prod_counts=adj_pcnt,
+                    deck_cons_counts=adj_ccnt,
+                    cmd_edge_result=cmd_edge_cache.get(c["name"].lower()),
+                    compute_reason=True,
+                    core_events=primary_core_events,
+                )
+                c["selection_reason"] = mg["reason"]
+                c["graph_edges"] = mg["matched_events"]
+            c["is_plan_orphan"] = final_is_orphan
 
     total_price_usd = 0.0
     for c in full_decklist_cards:
@@ -4190,8 +4406,12 @@ def build_deck(
                 "win_con": len(categorized["win_con"]),
                 "synergy": len(categorized["synergy"])
             },
-            "hypergeometric_consistency": consistency
+            "hypergeometric_consistency": consistency,
+            "plan_coherence_pct": coherence_report["coherence_pct"],
+            "orphan_count": coherence_report["orphan_count"],
+            "synergy_orphan_count": coherence_report["synergy_orphan_count"],
         },
+        "coherence": coherence_report,
         "engine_dossier": engine_dossier,
         "categories": {
             "commander": commanders,

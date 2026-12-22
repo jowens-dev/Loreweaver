@@ -21,9 +21,11 @@ from typing import Any
 try:
     from scripts.math_utils import hypergeometric_cdf_ge, calculate_joint_consistency
     from scripts import db
+    from scripts.synergy_engine import compute_plan_coherence
 except ImportError:
     from math_utils import hypergeometric_cdf_ge, calculate_joint_consistency
     import db
+    from synergy_engine import compute_plan_coherence
 
 # Classifiers for operational roles
 RAMP_REGEX = re.compile(
@@ -485,6 +487,7 @@ def analyze_deck(
         item["suggested_replacement"] = replacement or "Arcane Signet"
 
     latency = time.time() - t0
+    coherence_report = compute_plan_coherence(commander, mainboard)
 
     if should_close_conn:
         conn.close()
@@ -499,8 +502,11 @@ def analyze_deck(
             "hypergeometric_consistency": {
                 "p_3_lands_turn_3": f"{p_3_lands_t3:.1f}%",
                 "p_land_and_ramp_turn_2": f"{p_turn2_ramp:.1f}%"
-            }
+            },
+            "plan_coherence_pct": coherence_report["coherence_pct"],
+            "orphan_count": coherence_report["orphan_count"],
         },
+        "coherence": coherence_report,
         "resource_profile": profile,
         "cuts": [
             {

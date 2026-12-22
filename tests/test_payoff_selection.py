@@ -551,3 +551,224 @@ def test_systemic_engine_fixes_unit_contracts():
         )
     finally:
         conn.close()
+
+
+def test_v2_ontology_and_directed_edges():
+    """Verify the v2 45-event producer/consumer ontology, directed edges, and anti-false-positive guards."""
+    assert len(synergy_engine.ONTOLOGY_EVENTS) >= 40
+
+    conn = db.get_connection()
+    try:
+        mishra = synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Mishra, Artificer Prodigy"))
+        pstorm = synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Possibility Storm"))
+        bfunnel = synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Blood Funnel"))
+        teysa = synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Teysa Karlov"))
+        blood_artist = synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Blood Artist"))
+        korvold = synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Korvold, Fae-Cursed King"))
+        atraxa = synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Atraxa, Praetors' Voice"))
+        nekusar = synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Nekusar, the Mindrazer"))
+        windfall = synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Windfall"))
+        waste_not = synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Waste Not"))
+        muldrotha = synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Muldrotha, the Gravetide"))
+        brago = synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Brago, King Eternal"))
+        gishath = synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Gishath, Sun's Avatar"))
+        kinjalli = synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Kinjalli's Caller"))
+
+        # Mishra: own_spell_redirected edge connects Possibility Storm and Blood Funnel
+        assert "own_spell_redirected" in mishra.consumes
+        assert "own_spell_redirected" in pstorm.produces
+        assert "own_spell_redirected" in bfunnel.produces
+        ps_score, ps_fwd, _, _, _ = synergy_engine.evaluate_directed_edges(pstorm, mishra, is_commander=True)
+        assert ps_score > 0.0 and any(ev == "own_spell_redirected" for ev, _ in ps_fwd)
+        bf_score, bf_fwd, _, _, _ = synergy_engine.evaluate_directed_edges(bfunnel, mishra, is_commander=True)
+        assert bf_score > 0.0 and any(ev == "own_spell_redirected" for ev, _ in bf_fwd)
+
+        # Teysa Karlov: death_trigger_double amplifies creature_dies edges by 1.8x vs non-doubler
+        assert "death_trigger_double" in teysa.produces
+        teysa_no_double = synergy_engine.CardVector(
+            name="Teysa No Double", type_line=teysa.type_line, cmc=teysa.cmc,
+            oracle_text=teysa.oracle_text, inputs=dict(teysa.inputs), outputs=dict(teysa.outputs),
+            tags=set(teysa.tags), innate_outputs=set(teysa.innate_outputs),
+            is_permanent=teysa.is_permanent, is_repeatable=teysa.is_repeatable,
+            produces={k: v for k, v in teysa.produces.items() if k != "death_trigger_double"},
+            consumes=dict(teysa.consumes), innate_produces=set(teysa.innate_produces),
+        )
+        # Blood Artist consumes creature_dies (2.0) and death_trigger_double (1.0); use a pure creature_dies producer
+        pure_death = synergy_engine.CardVector(
+            name="Test Sac Outlet", type_line="Creature — Vampire", cmc=1.0,
+            oracle_text="Sacrifice a creature: Scry 1.",
+            is_permanent=True, is_repeatable=True,
+            produces={"creature_dies": 1.0}, consumes={},
+        )
+        s_doubled, _, _, _, _ = synergy_engine.evaluate_directed_edges(pure_death, teysa, is_commander=True)
+        s_plain, _, _, _, _ = synergy_engine.evaluate_directed_edges(pure_death, teysa_no_double, is_commander=True)
+        assert s_doubled > s_plain * 1.75, f"Expected 1.8x death_trigger_double amplification: {s_doubled} vs {s_plain}"
+        teysa_ba, _, _, _, _ = synergy_engine.evaluate_directed_edges(blood_artist, teysa, is_commander=True)
+        korv_ba, _, _, _, _ = synergy_engine.evaluate_directed_edges(blood_artist, korvold, is_commander=True)
+        assert teysa_ba > 0.0 and korv_ba > 0.0
+
+        # Korvold: aristocrats primary, self-counter strictly secondary (never proliferate/counter_amplification)
+        assert "creature_dies" in korvold.produces and "creature_dies" in korvold.consumes
+        assert korvold.produces.get("counter_placed", 0.0) <= 0.4
+        assert "proliferate" not in korvold.consumes and "counter_amplification" not in korvold.consumes
+
+        # Atraxa: proliferate + counter_placed + counter_amplification
+        assert "proliferate" in atraxa.produces and "counter_placed" in atraxa.produces
+        assert "counter_amplification" in atraxa.consumes
+
+        # Nekusar / Windfall / Whispering Madness / Waste Not: opponent draw & discard complementarity
+        assert "card_draw_opponent" in nekusar.produces and "card_draw_opponent" in nekusar.consumes
+        assert "card_draw_opponent" in windfall.produces and "card_discard_opponent" in windfall.produces
+        assert "card_discard_opponent" in waste_not.consumes
+        assert "card_draw_opponent" not in windfall.consumes
+        wmad = db.get_card_by_name(conn, "Whispering Madness")
+        if wmad:
+            wm_v = synergy_engine.compile_card_vector(wmad)
+            assert "card_draw_opponent" in wm_v.produces and "card_draw_opponent" not in wm_v.consumes
+
+        # Muldrotha / Brago / Gishath / Kinjalli's Caller
+        assert "graveyard_permanent_cast" in muldrotha.produces
+        assert "blink_flicker" in brago.produces
+        assert "tribal:dinosaur" in gishath.consumes
+        assert "tribal:dinosaur" in kinjalli.consumes
+
+        # Plural singularizer (including 3-letter tribes) + non-tribe guard + transformed DFC guard
+        assert synergy_engine._singularize_subtype("elves") == "elf"
+        assert synergy_engine._singularize_subtype("wolves") == "wolf"
+        assert synergy_engine._singularize_subtype("fairies") == "fairy"
+        assert synergy_engine._singularize_subtype("cats") == "cat"
+        assert synergy_engine._singularize_subtype("rats") == "rat"
+        assert synergy_engine._singularize_subtype("dogs") == "dog"
+        assert synergy_engine._singularize_subtype("bats") == "bat"
+        assert synergy_engine._singularize_subtype("orcs") == "orc"
+        assert synergy_engine._singularize_subtype("gods") == "god"
+        assert synergy_engine._singularize_subtype("uses") == "uses"
+        assert synergy_engine._singularize_subtype("dies") == "dies"
+
+        # Symmetric-event card must NOT self-count when evaluating its own reason before add_card
+        lone_sym = synergy_engine.CardVector(
+            name="Lone Test Proliferate", type_line="Artifact", cmc=2.0,
+            oracle_text="Proliferate.", is_permanent=True, is_repeatable=True,
+            produces={"proliferate": 1.0, "counter_placed": 1.0},
+            consumes={"proliferate": 1.0, "counter_placed": 1.0},
+        )
+        lone_cmd = synergy_engine.CardVector(
+            name="Plain Cmd", type_line="Legendary Creature", cmc=3.0,
+            oracle_text="Vigilance.", is_permanent=True, is_repeatable=False,
+        )
+        lone_mg = synergy_engine.compute_marginal_graph_gain(
+            lone_sym, lone_cmd, {}, {}, role="synergy", has_mech_signal=False,
+            deck_prod_counts={}, deck_cons_counts={}, compute_reason=True,
+        )
+        assert lone_mg["is_orphan"] is True
+        assert "producer in this deck" not in lone_mg["reason"]
+        assert "consumer in this deck" not in lone_mg["reason"]
+        assert "standalone role card" in lone_mg["reason"]
+        kird = db.get_card_by_name(conn, "Kird Ape")
+        if kird:
+            assert "tribal:forest" not in synergy_engine.compile_card_vector(kird).consumes
+        bolas = db.get_card_by_name(conn, "Nicol Bolas, the Ravager // Nicol Bolas, the Arisen")
+        if bolas:
+            assert "blink_flicker" not in synergy_engine.compile_card_vector(bolas).produces
+
+        # Anti-false-positive guards: ALL 4 nonbos & ward triggers score exact 0.0 v2 edge with Mishra
+        for bad_name in ("Cephalid Shrine", "Vexing Bauble", "Frost Titan", "Amulet of Safekeeping"):
+            bv = synergy_engine.compile_card_vector(db.get_card_by_name(conn, bad_name))
+            assert "own_spell_redirected" not in bv.produces, f"{bad_name} falsely produces own_spell_redirected!"
+            assert "graveyard_fill" not in bv.produces, f"{bad_name} falsely produces graveyard_fill!"
+            s_mish, fwd_m, bwd_m, is_loop, _ = synergy_engine.evaluate_directed_edges(bv, mishra, is_commander=True)
+            assert is_loop is False, f"{bad_name} formed fake closed loop with Mishra!"
+            assert not any(ev in {"own_spell_redirected", "graveyard_fill"} for ev, _ in fwd_m + bwd_m), (
+                f"{bad_name} got redirect/mill edge with Mishra: {fwd_m} / {bwd_m}"
+            )
+            assert s_mish == 0.0, f"{bad_name} got non-zero v2 edge with Mishra: {s_mish}"
+
+        # None & empty-deck safety contracts
+        assert synergy_engine.evaluate_directed_edges(None, mishra)[0] == 0.0
+        assert synergy_engine.compute_marginal_graph_gain(None, mishra, None, None)["is_orphan"] is True
+        assert synergy_engine.compute_plan_coherence(None, [])["coherence_pct"] == 0.0
+        mish_card = db.get_card_by_name(conn, "Mishra, Artificer Prodigy")
+        assert synergy_engine.compute_plan_coherence(mish_card, None)["coherence_pct"] == 0.0
+        assert synergy_engine.compute_plan_coherence(mish_card, [])["coherence_pct"] == 0.0
+    finally:
+        conn.close()
+
+
+def test_v2_plan_coherence_audit_and_determinism():
+    """Verify plan-coherence metric, explainable selection_reason, /api/analyze exposure, and determinism."""
+    import hybrid_engine
+
+    conn = db.get_connection()
+    try:
+        for cmd, min_coh, max_orphans in (
+            ("Mishra, Artificer Prodigy", 80.0, 13),
+            ("Teysa Karlov", 86.0, 9),
+            ("Arcades, the Strategist", 74.0, 17),
+        ):
+            d1 = deck_builder.build_deck(conn=conn, commander_name=cmd, bracket=3, budget="budget", house_rules=["no_combos"])
+            d2 = deck_builder.build_deck(conn=conn, commander_name=cmd, bracket=3, budget="budget", house_rules=["no_combos"])
+            assert d1["decklist_text"] == d2["decklist_text"], f"{cmd} build was non-deterministic!"
+            assert d1["coherence"] == d2["coherence"], f"{cmd} coherence was non-deterministic!"
+
+            coh = d1["coherence"]
+            for key in (
+                "coherence_pct", "direct_commander_edges_pct", "connected_count",
+                "nonland_count", "orphan_count", "orphans", "synergy_coherence_pct",
+                "synergy_orphan_count", "synergy_orphans", "primary_plan_events", "event_balance",
+            ):
+                assert key in coh, f"Missing coherence key {key}"
+            assert d1["stats"]["plan_coherence_pct"] == coh["coherence_pct"]
+            assert d1["stats"]["orphan_count"] == coh["orphan_count"]
+            assert d1["stats"]["synergy_orphan_count"] == coh["synergy_orphan_count"]
+            assert coh["coherence_pct"] >= min_coh, f"{cmd} coherence {coh['coherence_pct']}% < {min_coh}%"
+            assert coh["orphan_count"] <= max_orphans, f"{cmd} orphans {coh['orphan_count']} > {max_orphans}"
+
+            # Every nonland card in the 99 carries selection_reason, graph_edges, and accurate is_plan_orphan
+            orphan_names = set(coh["orphans"])
+            for role in ("ramp", "draw", "removal", "win_con", "synergy"):
+                for c in d1["categories"][role]:
+                    assert isinstance(c.get("selection_reason"), str) and len(c["selection_reason"]) > 10, (
+                        f"{cmd} {role} card '{c['name']}' missing selection_reason"
+                    )
+                    assert isinstance(c.get("graph_edges"), list)
+                    assert c.get("is_plan_orphan") is (c["name"] in orphan_names)
+
+            # hybrid_engine.analyze_deck exposes coherence for the Audit tab
+            if cmd == "Mishra, Artificer Prodigy":
+                _, mainboard, _ = hybrid_engine.parse_decklist_text(d1["decklist_text"], conn)
+                analysis = hybrid_engine.analyze_deck(d1["commander"], mainboard, spice=50, conn=conn)
+                assert "coherence" in analysis
+                assert analysis["coherence"]["nonland_count"] == coh["nonland_count"]
+                assert analysis["deck_stats"]["plan_coherence_pct"] == analysis["coherence"]["coherence_pct"]
+                assert analysis["deck_stats"]["orphan_count"] == analysis["coherence"]["orphan_count"]
+    finally:
+        conn.close()
+
+
+def test_v2_zero_edge_goodstuff_penalized_in_synergy():
+    """Verify compute_marginal_graph_gain penalizes zero-edge orphans in synergy slots and respects apply_orphan_penalty."""
+    conn = db.get_connection()
+    try:
+        mishra = synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Mishra, Artificer Prodigy"))
+        pstorm = synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Possibility Storm"))
+        grave_titan = synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Grave Titan"))
+
+        ps_gain = synergy_engine.compute_marginal_graph_gain(
+            pstorm, mishra, {}, {"own_spell_redirected": 2.5}, role="synergy", apply_orphan_penalty=True
+        )
+        gt_gain = synergy_engine.compute_marginal_graph_gain(
+            grave_titan, mishra, {}, {"own_spell_redirected": 2.5}, role="synergy", apply_orphan_penalty=True
+        )
+        gt_ramp = synergy_engine.compute_marginal_graph_gain(
+            grave_titan, mishra, {}, {"own_spell_redirected": 2.5}, role="ramp", apply_orphan_penalty=True
+        )
+        gt_unpen = synergy_engine.compute_marginal_graph_gain(
+            grave_titan, mishra, {}, {"own_spell_redirected": 2.5}, role="synergy", apply_orphan_penalty=False
+        )
+        assert ps_gain["is_orphan"] is False and ps_gain["marginal_score"] > 0.0
+        assert gt_gain["is_orphan"] is True and gt_gain["orphan_drag"] >= 100.0
+        assert gt_ramp["orphan_drag"] == 0.0
+        assert gt_unpen["orphan_drag"] == 0.0
+        assert ps_gain["marginal_score"] > gt_gain["marginal_score"] + 150.0
+    finally:
+        conn.close()

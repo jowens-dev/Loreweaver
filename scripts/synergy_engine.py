@@ -7,6 +7,7 @@ and calculates composite scores using logarithmic budget drag and obscurity (spi
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -364,6 +365,581 @@ class CardVector:
     innate_outputs: set[str] = field(default_factory=set)
     is_permanent: bool = False
     is_repeatable: bool = False
+    # v2 Producer/Consumer Graph Ontology fields (45+ structured event types)
+    produces: dict[str, float] = field(default_factory=dict)
+    consumes: dict[str, float] = field(default_factory=dict)
+    innate_produces: set[str] = field(default_factory=set)
+    tribes: set[str] = field(default_factory=set)
+    is_commander_vec: bool = False
+
+
+# =============================================================================
+# Loreweaver Synergy Engine v2: 45-Event Producer / Consumer Tag Ontology
+# =============================================================================
+
+ONTOLOGY_EVENTS: list[str] = [
+    "creature_etb",
+    "artifact_etb",
+    "enchantment_etb",
+    "land_etb",
+    "extra_land_drop",
+    "land_sacrifice",
+    "creature_dies",
+    "death_trigger_double",
+    "artifact_dies",
+    "sacrifice_outlet",
+    "sacrifice_fodder",
+    "token_created",
+    "treasure_token",
+    "non_treasure_artifact_token",
+    "card_draw_self",
+    "card_draw_opponent",
+    "card_discard_self",
+    "card_discard_opponent",
+    "madness_cast",
+    "empty_hand_hellbent",
+    "hand_size_high",
+    "life_gain",
+    "life_loss_opponent",
+    "counter_placed",
+    "counter_amplification",
+    "proliferate",
+    "graveyard_fill",
+    "graveyard_reanimate",
+    "graveyard_permanent_cast",
+    "spell_cast_any",
+    "instant_sorcery_cast",
+    "creature_cast",
+    "artifact_cast",
+    "enchantment_cast",
+    "own_spell_redirected",
+    "spell_from_exile",
+    "targeted_creature_spell",
+    "blink_flicker",
+    "self_bounce",
+    "attack_trigger",
+    "combat_damage_evasion",
+    "defender_toughness",
+    "mana_ramp",
+    "planeswalker_loyalty",
+    "equipment_attach",
+]
+
+EVENT_LABELS: dict[str, str] = {
+    "creature_etb": "creature ETB",
+    "artifact_etb": "artifact ETB",
+    "enchantment_etb": "enchantment ETB",
+    "land_etb": "landfall",
+    "extra_land_drop": "extra land drop",
+    "land_sacrifice": "land sacrifice",
+    "creature_dies": "death",
+    "death_trigger_double": "death-trigger doubling",
+    "artifact_dies": "artifact sacrifice/death",
+    "sacrifice_outlet": "sacrifice outlet",
+    "sacrifice_fodder": "sacrifice fodder",
+    "token_created": "token",
+    "treasure_token": "Treasure token",
+    "non_treasure_artifact_token": "artifact token",
+    "card_draw_self": "card draw",
+    "card_draw_opponent": "opponent draw",
+    "card_discard_self": "self-discard",
+    "card_discard_opponent": "opponent discard",
+    "madness_cast": "madness",
+    "empty_hand_hellbent": "empty hand/hellbent",
+    "hand_size_high": "hand-size",
+    "life_gain": "lifegain",
+    "life_loss_opponent": "opponent life loss",
+    "counter_placed": "+1/+1 counter",
+    "counter_amplification": "counter amplification",
+    "proliferate": "proliferate",
+    "graveyard_fill": "graveyard fill",
+    "graveyard_reanimate": "reanimation",
+    "graveyard_permanent_cast": "graveyard cast",
+    "spell_cast_any": "spell cast",
+    "instant_sorcery_cast": "instant/sorcery cast",
+    "creature_cast": "creature cast",
+    "artifact_cast": "artifact cast",
+    "enchantment_cast": "enchantment cast",
+    "own_spell_redirected": "own-spell redirect",
+    "spell_from_exile": "cast from exile",
+    "targeted_creature_spell": "targeted creature spell",
+    "blink_flicker": "blink/flicker",
+    "self_bounce": "self-bounce/recast",
+    "attack_trigger": "attack trigger",
+    "combat_damage_evasion": "evasive combat damage",
+    "defender_toughness": "defender/toughness",
+    "mana_ramp": "mana ramp",
+    "planeswalker_loyalty": "planeswalker loyalty",
+    "equipment_attach": "equipment/aura attach",
+}
+
+# Generic subtypes that should NOT auto-form tribal edges unless commander explicitly cares
+GENERIC_TRIBAL_EXCLUDES: set[str] = {
+    "human", "warrior", "soldier", "wizard", "rogue", "knight", "cleric",
+    "shaman", "druid", "scout", "advisor", "artificer", "monk", "noble",
+    "mercenary", "peasant", "citizen", "pilot", "legendary", "creature",
+    "artifact", "enchantment", "snow", "token",
+}
+
+# Structured PRODUCES patterns: card creates/causes this event
+PRODUCES_PATTERNS: dict[str, list[str]] = {
+    "creature_etb": [
+        r"create\s+(?:a|two|three|four|five|\d+|x)\s+(?:tapped\s+)?[^\n.]{0,40}creature\s+token",
+        r"return\s+[^\n.]{0,40}creature\s+card\s+from\s+your\s+graveyard\s+to\s+the\s+battlefield",
+        r"put\s+(?:a|an)\s+creature\s+card\s+from\s+your\s+hand\s+onto\s+the\s+battlefield",
+    ],
+    "artifact_etb": [
+        r"create\s+[^\n.]{0,30}(?:treasure|clue|food|blood|thopter|servo|myr|artifact)\s+token",
+        r"put\s+(?:an?\s+)?artifact[^\n.]{0,35}onto\s+the\s+battlefield",
+    ],
+    "enchantment_etb": [
+        r"create\s+[^\n.]{0,30}enchantment\s+token",
+        r"return\s+[^\n.]{0,30}enchantment\s+card\s+from\s+your\s+graveyard\s+to\s+the\s+battlefield",
+    ],
+    "land_etb": [
+        r"search\s+your\s+library\s+for\s+(?:up\s+to\s+\w+\s+|a\s+|an\s+)?(?:basic\s+)?(?:land|plains|island|swamp|mountain|forest)[^\n.]{0,45}onto\s+the\s+battlefield",
+        r"put\s+(?:a|any\s+number\s+of)\s+land\s+cards?\s+from\s+your\s+hand\s+onto\s+the\s+battlefield",
+    ],
+    "extra_land_drop": [
+        r"you\s+may\s+play\s+(?:an\s+additional|additional|two\s+additional)\s+lands?",
+        r"you\s+may\s+play\s+lands\s+from\s+your\s+graveyard",
+    ],
+    "land_sacrifice": [
+        r"sacrifice\s+(?:a|an|two|\d+)\s+(?:land|plains|island|swamp|mountain|forest)",
+    ],
+    "creature_dies": [
+        r"sacrifice\s+(?:a|an|another|one\s+or\s+more|two|\d+|x|a\s+nontoken)\s+(?:creature|permanent)",
+        r"each\s+(?:player|opponent)\s+sacrifices?\s+(?:a|an)\s+(?:creature|permanent)",
+    ],
+    "death_trigger_double": [
+        r"if\s+a\s+creature\s+dying\s+causes\s+a\s+triggered\s+ability[^\n.]*triggers?\s+an\s+additional\s+time",
+        r"if\s+a\s+permanent\s+dying\s+causes\s+a\s+triggered\s+ability[^\n.]*triggers?\s+an\s+additional\s+time",
+    ],
+    "artifact_dies": [
+        r"sacrifice\s+(?:a|an|another)\s+(?:artifact|treasure|clue|food|blood)",
+        r"sacrifice\s+(?:~|this\s+artifact)\s*:",
+    ],
+    "sacrifice_outlet": [
+        r"sacrifice\s+(?:a|an|another|any\s+number\s+of)\s+(?:nontoken\s+)?(?:creature|permanent|artifact|token)[^\n:]*:",
+        r"whenever\s+you\s+attack[^\n.]*sacrifice\s+(?:a|another)\s+creature",
+        r"at\s+the\s+beginning\s+of\s+[^\n.]*sacrifice\s+(?:a|another)\s+(?:creature|permanent)",
+    ],
+    "sacrifice_fodder": [
+        r"create\s+(?:a|two|three|\d+|x)\s+[^\n.]{0,35}(?:creature|treasure|clue|food|blood|pest|saproling|goblin|zombie|vampire|spirit|elf|soldier|thopter|servo|myr|squirrel)\s+token",
+        r"return\s+(?:~|this\s+card|this\s+creature)\s+from\s+your\s+graveyard\s+to\s+the\s+battlefield",
+        r"you\s+may\s+cast\s+(?:~|this\s+card)\s+from\s+your\s+graveyard",
+        r"\b(?:undying|persist|afterlife|decayed|rebound)\b",
+    ],
+    "token_created": [
+        r"create\s+(?:a|an|two|three|four|x|\d+)\s+[^\n.]{0,45}token",
+        r"populate",
+    ],
+    "treasure_token": [
+        r"create\s+[^\n.]{0,30}treasure\s+token",
+    ],
+    "non_treasure_artifact_token": [
+        r"create\s+[^\n.]{0,30}(?:clue|food|blood|thopter|servo|myr|construct|gnome|powerstone)\s+token",
+        r"\binvestigate\b",
+    ],
+    "card_draw_self": [
+        r"draw\s+(?:a|two|three|four|seven|\d+|x)?\s*cards?",
+        r"\binvestigate\b",
+    ],
+    "card_draw_opponent": [
+        r"each\s+player\s+draws?\s+(?:a|an|two|three|four|seven|\d+|x)?\s*(?:additional\s+)?cards?",
+        r"that\s+player\s+draws?\s+(?:a|an|two|three|four|seven|\d+|x)?\s*(?:additional\s+)?cards?",
+        r"each\s+opponent\s+draws?\s+(?:a|an|two|three|four|seven|\d+|x)?\s*(?:additional\s+)?cards?",
+        r"target\s+player\s+draws?\s+(?:a|an|two|three|four|seven|\d+|x)?\s*(?:additional\s+)?cards?",
+        r"each\s+player\s+discards?\s+their\s+hand[^\n.]*draws?",
+        r"each\s+player\s+shuffles?\s+[^\n.]*then\s+draws?",
+        r"each\s+player\s+[^\n.]*then\s+draws?\s+cards?\s+equal\s+to",
+    ],
+    "card_discard_self": [
+        r"(?<!unless\s)(?<!opponent\s)(?<!player\s)\bdiscard\s+(?:a|an|two|three|\d+|x|your\s+hand)\s*(?:cards?)?",
+        r"\bcycling\b",
+    ],
+    "card_discard_opponent": [
+        r"each\s+(?:player|opponent)\s+discards?\s+(?:a|an|two|three|\d+|x|all\s+the\s+cards|their\s+hand)",
+        r"target\s+(?:player|opponent)\s+discards?\s+",
+    ],
+    "madness_cast": [
+        r"\bmadness\b",
+    ],
+    "empty_hand_hellbent": [
+        r"at\s+the\s+beginning\s+of\s+your\s+end\s+step,\s*discard\s+your\s+hand",
+        r"discard\s+(?:a|your\s+hand)\s*:",
+    ],
+    "hand_size_high": [
+        r"no\s+maximum\s+hand\s+size",
+        r"draw\s+(?:two|three|four|seven|\d+|x)\s+cards?",
+        r"draw\s+cards\s+equal\s+to",
+    ],
+    "life_gain": [
+        r"you\s+gain\s+(?:\d+|x)\s+life",
+        r"\blifelink\b",
+    ],
+    "life_loss_opponent": [
+        r"each\s+opponent\s+loses\s+(?:\d+|x)\s+life",
+        r"deals?\s+(?:\d+|x)\s+damage\s+to\s+each\s+opponent",
+        r"target\s+(?:player|opponent)\s+loses\s+(?:\d+|x)\s+life",
+        r"deals?\s+(?:\d+|x)\s+damage\s+to\s+(?:any\s+target|target\s+opponent|target\s+player)",
+    ],
+    "counter_placed": [
+        r"put\s+(?:a|an|one|two|three|\d+|x)\s+(?:\+1/\+1|loyalty|stun|poison|experience|lore|charge)\s+counter",
+        r"distribute\b[^\n.]*\+1/\+1\s+counters?",
+        r"\bproliferate\b",
+        r"\b(?:bolster|support|evolve|adapt|modular|graft|outlast|backup|mentor|training)\b",
+    ],
+    "counter_amplification": [
+        r"if\s+one\s+or\s+more\s+(?:\+1/\+1\s+)?counters?\s+would\s+be\s+put",
+        r"that\s+many\s+plus\s+one\s+\+1/\+1\s+counters?",
+        r"twice\s+that\s+many\s+(?:\+1/\+1\s+)?counters?",
+        r"double\s+the\s+number\s+of\s+(?:each\s+kind\s+of\s+)?(?:\+1/\+1\s+)?counters?",
+        r"put\s+its\s+counters\s+on\s+(?:the\s+ozolith|target)",
+    ],
+    "proliferate": [
+        r"\bproliferate\b",
+    ],
+    "graveyard_fill": [
+        r"\bmill\s+(?:\d+|x)?\s*cards?",
+        r"\bsurveil\s*(?:\d+|x)?",
+        r"put\s+the\s+top\s+[^\n.]{0,35}into\s+your\s+graveyard",
+        r"put\s+[^\n.]{0,40}from\s+your\s+library\s+into\s+your\s+graveyard",
+        r"\bdredge\s+\d+",
+    ],
+    "graveyard_reanimate": [
+        r"each\s+player\s+exiles\s+all\s+creature\s+cards\s+from\s+(?:their|his\s+or\s+her)\s+graveyard",
+        r"returns?\s+all\s+creature\s+cards\s+of\s+the\s+chosen\s+type",
+        r"(?:all|each)\s+creature\s+cards?\s+(?:from|in)\s+(?:all|your)\s+graveyards?\s+onto\s+the\s+battlefield",
+        r"return\s+target\s+creature\s+card\s+from\s+(?:a|any|your)\s+graveyard\s+to\s+the\s+battlefield",
+    ],
+    "graveyard_permanent_cast": [
+        r"(?:play|cast)[^\n.]{0,70}(?:permanent|creature|artifact|enchantment)[^\n.]{0,50}from\s+your\s+graveyard",
+    ],
+    "spell_cast_any": [
+        r"you\s+may\s+cast\s+[^\n.]{0,45}without\s+paying\s+its\s+mana\s+cost",
+        r"\bcascade\b|\bdiscover\b|\bstorm\b",
+    ],
+    "instant_sorcery_cast": [
+        r"copy\s+target\s+(?:instant|sorcery)\s+spell",
+        r"\bflashback\b|\brebound\b|\boverload\b",
+    ],
+    "creature_cast": [
+        r"cast\s+(?:a|an)\s+creature\s+spell",
+        r"return\s+(?:a|another|target)\s+creature\s+you\s+control\s+to\s+its\s+owner'?s\s+hand",
+    ],
+    "artifact_cast": [
+        r"artifact\s+spells?\s+you\s+cast\s+cost\s+\{\d+\}\s+less",
+        r"whenever\s+you\s+cast\s+an\s+artifact\s+spell",
+    ],
+    "enchantment_cast": [
+        r"enchantment\s+spells?\s+you\s+cast\s+cost\s+\{\d+\}\s+less",
+    ],
+    "own_spell_redirected": [
+        # Populated via MECHANICAL_TAG_PATTERNS['counters_own_spell'/'exiles_own_spell'] with safety guards
+    ],
+    "spell_from_exile": [
+        r"exile\s+the\s+top\s+(?:card|\d+\s+cards?)\s+of\s+your\s+library[^\n.]*(?:may\s+play|may\s+cast)",
+        r"\bcascade\b|\bdiscover\b|\bforetell\b|\bsuspend\b|\brebound\b|\bplot\b|\badventure\b",
+    ],
+    "targeted_creature_spell": [
+        # Populated via cheap instant/sorcery targeting logic in compile_card_vector
+    ],
+    "blink_flicker": [
+        r"exile\s+[^\n.]{0,70}return\s+(?:it|that\s+card|that\s+permanent|them|those\s+cards|those\s+permanents)\s+to\s+the\s+battlefield(?!\s+transformed)",
+    ],
+    "self_bounce": [
+        r"when(?:ever)?\s+[^\n.]{0,40}enters[^\n.]{0,40}return\s+(?:a|another|target)\s+creature\s+you\s+control\s+to\s+its\s+owner'?s\s+hand",
+        r"return\s+(?:target|another)\s+creature\s+you\s+control\s+to\s+its\s+owner'?s\s+hand",
+    ],
+    "attack_trigger": [
+        r"create\s+[^\n.]{0,45}tapped\s+and\s+attacking",
+        r"put\s+[^\n.]{0,45}onto\s+the\s+battlefield\s+tapped\s+and\s+attacking",
+        r"additional\s+combat\s+phase",
+        r"attacking\s+creatures\s+you\s+control\s+(?:get|have|gain)",
+    ],
+    "combat_damage_evasion": [
+        r"can'?t\s+be\s+blocked",
+        r"creatures\s+you\s+control[^\n.]*can'?t\s+be\s+blocked",
+    ],
+    "defender_toughness": [
+        r"assigns?\s+combat\s+damage\s+equal\s+to\s+(?:its|their)\s+toughness",
+        r"toughness\s+rather\s+than\s+(?:its|their)\s+power",
+        r"can\s+attack\s+as\s+though\s+(?:they|it)\s+didn'?t\s+have\s+defender",
+        r"power\s+or\s+toughness\s+1\s+or\s+less",
+    ],
+    "mana_ramp": [
+        r"\badd\s+\{[wubrgc0-9x]",
+        r"\badds?\s+[^\n.]{0,25}mana",
+        r"search\s+your\s+library\s+for\s+a\s+(?:basic\s+)?land[^\n.]*onto\s+the\s+battlefield",
+    ],
+    "planeswalker_loyalty": [
+        r"\bproliferate\b",
+        r"activate\s+loyalty\s+abilities",
+        r"loyalty\s+counters?",
+    ],
+    "equipment_attach": [
+        r"\bequip\b",
+        r"attach\s+[^\n.]{0,30}to\s+target\s+creature",
+    ],
+}
+
+# Structured CONSUMES patterns: card triggers on / pays off / needs this event
+CONSUMES_PATTERNS: dict[str, list[str]] = {
+    "creature_etb": [
+        r"whenever\s+(?:a|an|another)\s+creature(?:\s+you\s+control)?\s+enters",
+        r"if\s+(?:a\s+permanent|a\s+creature|an\s+artifact\s+or\s+creature)\s+entering[^\n.]*triggers?\s+an\s+additional\s+time",
+    ],
+    "artifact_etb": [
+        r"whenever\s+(?:a|an|another)\s+artifact(?:\s+you\s+control)?\s+enters",
+        r"whenever\s+an\s+artifact\s+or\s+creature[^\n.]*enters",
+        r"if\s+a\s+permanent\s+entering\s+causes\s+a\s+triggered\s+ability",
+        r"artifacts?\s+you\s+control\s+have\s+hexproof",
+        r"highest\s+mana\s+value\s+among\s+artifacts",
+        r"\baffinity\s+for\s+artifacts\b|\bimprovise\b",
+    ],
+    "enchantment_etb": [
+        r"\bconstellation\b",
+        r"whenever\s+(?:a|an|another)\s+enchantment(?:\s+you\s+control)?\s+enters",
+        r"if\s+a\s+permanent\s+entering\s+causes\s+a\s+triggered\s+ability",
+    ],
+    "land_etb": [
+        r"\blandfall\b",
+        r"whenever\s+a\s+land(?:\s+you\s+control)?\s+enters",
+        r"if\s+a\s+permanent\s+entering\s+causes\s+a\s+triggered\s+ability",
+    ],
+    "extra_land_drop": [
+        r"\blandfall\b",
+        r"whenever\s+a\s+land(?:\s+you\s+control)?\s+enters",
+    ],
+    "land_sacrifice": [
+        r"whenever\s+a\s+land[^\n.]*(?:is\s+put\s+into\s+a\s+graveyard|is\s+sacrificed)",
+        r"you\s+may\s+play\s+lands\s+from\s+your\s+graveyard",
+    ],
+    "creature_dies": [
+        r"whenever\s+(?:[^\n.]{0,40}\s+)?(?:creature|permanent)(?:\s+[^\n.]{0,30})?\s+dies",
+        r"whenever\s+(?:a\s+player|an\s+opponent|you)\s+sacrifices?\s+a\s+(?:creature|permanent)",
+        r"whenever\s+a\s+creature\s+card\s+is\s+put\s+into\s+(?:a|your)\s+graveyard\s+from\s+anywhere",
+        r"if\s+a\s+creature\s+dying\s+causes\s+a\s+triggered\s+ability",
+    ],
+    "death_trigger_double": [
+        r"whenever\s+(?:[^\n.]{0,40}\s+)?(?:creature|permanent)(?:\s+[^\n.]{0,30})?\s+dies",
+    ],
+    "artifact_dies": [
+        r"whenever\s+(?:an\s+artifact|a\s+treasure|a\s+clue|a\s+food)\s+(?:you\s+control\s+)?(?:is\s+put\s+into\s+a\s+graveyard|is\s+sacrificed|leaves)",
+        r"whenever\s+you\s+sacrifice\s+an\s+artifact",
+    ],
+    "sacrifice_outlet": [
+        r"create\s+(?:a|an|two|three|\d+|x)\s+[^\n.]{0,35}(?:creature|treasure|clue|food|blood|token)",
+        r"when(?:ever)?\s+(?:~|this\s+creature)\s+dies",
+        r"return\s+(?:~|this\s+card)\s+from\s+your\s+graveyard\s+to\s+the\s+battlefield",
+    ],
+    "sacrifice_fodder": [
+        r"sacrifice\s+(?:a|an|another|one\s+or\s+more)\s+(?:nontoken\s+)?(?:creature|permanent|token)[^\n:]*:",
+        r"whenever\s+you\s+sacrifice\s+(?:a|an|another)\s+(?:creature|permanent)",
+    ],
+    "token_created": [
+        r"if\s+one\s+or\s+more\s+tokens\s+would\s+be\s+created",
+        r"twice\s+that\s+many\s+of\s+those\s+tokens",
+        r"whenever\s+you\s+create\s+[^\n.]{0,30}token",
+        r"creatures\s+you\s+control\s+get\s+\+[1-9]/\+[1-9]",
+        r"draw\s+a\s+card\s+for\s+each\s+creature\s+you\s+control",
+    ],
+    "treasure_token": [
+        r"whenever\s+(?:you\s+sacrifice\s+a\s+treasure|a\s+treasure\s+is\s+sacrificed|a\s+token\s+you\s+control\s+leaves)",
+        r"whenever\s+an\s+artifact\s+(?:you\s+control\s+)?(?:enters|is\s+put\s+into\s+a\s+graveyard|leaves)",
+    ],
+    "non_treasure_artifact_token": [
+        r"whenever\s+(?:an\s+artifact|a\s+token)\s+(?:you\s+control\s+)?(?:enters|is\s+put\s+into\s+a\s+graveyard|leaves)",
+        r"\baffinity\s+for\s+artifacts\b|\bimprovise\b",
+    ],
+    "card_draw_self": [
+        r"whenever\s+you\s+draw\s+(?:a\s+card|your\s+second\s+card)",
+        r"no\s+maximum\s+hand\s+size",
+        r"equal\s+to\s+the\s+number\s+of\s+cards\s+in\s+your\s+hand",
+    ],
+    "card_draw_opponent": [
+        r"whenever\s+(?:an\s+opponent|a\s+player)\s+draws\s+a\s+card",
+    ],
+    "card_discard_self": [
+        r"whenever\s+you\s+(?:cycle\s+or\s+)?discard\s+",
+        r"\bmadness\b",
+        r"\bhellbent\b|one\s+or\s+fewer\s+cards\s+in\s+hand",
+    ],
+    "card_discard_opponent": [
+        r"whenever\s+(?:an\s+opponent|a\s+player)\s+discards?\s+",
+    ],
+    "madness_cast": [
+        r"discard\s+(?:a|an|two|\d+|your\s+hand)\s*:",
+        r"whenever\s+you\s+discard\s+a\s+card",
+    ],
+    "empty_hand_hellbent": [
+        r"\bhellbent\b",
+        r"one\s+or\s+fewer\s+cards\s+in\s+hand",
+        r"no\s+cards\s+in\s+hand",
+        r"if\s+you\s+have\s+no\s+cards\s+in\s+hand",
+    ],
+    "hand_size_high": [
+        r"equal\s+to\s+the\s+number\s+of\s+cards\s+in\s+your\s+hand",
+        r"more\s+cards\s+in\s+hand",
+        r"hand\s+size",
+        r"for\s+each\s+card\s+in\s+your\s+hand",
+    ],
+    "life_gain": [
+        r"whenever\s+you\s+gain\s+life",
+        r"for\s+each\s+1\s+life\s+you\s+gained",
+    ],
+    "life_loss_opponent": [
+        r"whenever\s+an\s+opponent\s+loses\s+life",
+        r"lost\s+life\s+this\s+turn",
+        r"whenever\s+a\s+(?:player|opponent)\s+is\s+dealt\s+damage",
+    ],
+    "counter_placed": [
+        r"whenever\s+[^\n.]{0,35}counters?\s+(?:is|are)\s+put",
+        r"if\s+one\s+or\s+more\s+(?:\+1/\+1\s+)?counters?\s+would\s+be\s+put",
+        r"\bproliferate\b",
+        r"each\s+creature\s+you\s+control\s+with\s+a\s+\+1/\+1\s+counter",
+    ],
+    "counter_amplification": [
+        r"put\s+(?:a|an|one|two|\d+|x)\s+\+1/\+1\s+counter",
+        r"\bproliferate\b",
+        r"enters\s+(?:the\s+battlefield\s+)?with\b[^\n.]*\+1/\+1\s+counters?",
+    ],
+    "proliferate": [
+        r"put\s+(?:a|an|one|two|\d+|x)\s+(?:\+1/\+1|loyalty|poison|experience|charge)\s+counter",
+        r"enters\s+(?:the\s+battlefield\s+)?with\b[^\n.]*\+1/\+1\s+counters?",
+        r"if\s+one\s+or\s+more\s+(?:\+1/\+1\s+)?counters?\s+would\s+be\s+put",
+    ],
+    "graveyard_fill": [
+        r"cards?\s+in\s+your\s+graveyard",
+        r"return\s+[^\n.]{0,40}from\s+your\s+graveyard",
+        r"whenever\s+a\s+card\s+is\s+put\s+into\s+your\s+graveyard",
+        r"leaves?\s+(?:your\s+)?graveyard",
+        r"(?:play|cast)\s+[^\n.]{0,30}from\s+your\s+graveyard",
+    ],
+    "graveyard_reanimate": [
+        r"\bmill\s+(?:\d+|x)?\s*cards?",
+        r"\bsurveil\s*(?:\d+|x)?",
+        r"discard\s+(?:a|two|\d+|your\s+hand)",
+    ],
+    "graveyard_permanent_cast": [
+        r"sacrifice\s+(?:~|this\s+\w+|it)\s*:",
+        r"when(?:ever)?\s+[^\n.]{0,35}enters,\s*each\s+player\s+sacrifices",
+    ],
+    "spell_cast_any": [
+        r"whenever\s+(?:you|a\s+player)\s+casts?\s+a\s+spell",
+        r"\bstorm\b",
+    ],
+    "instant_sorcery_cast": [
+        r"whenever\s+you\s+cast\s+an\s+instant\s+or\s+sorcery",
+        r"\bmagecraft\b|\bprowess\b",
+    ],
+    "creature_cast": [
+        r"whenever\s+you\s+cast\s+a\s+creature\s+spell",
+    ],
+    "artifact_cast": [
+        r"whenever\s+you\s+cast\s+an?\s+(?:artifact|historic)",
+        r"whenever\s+you\s+cast\s+a\s+historic\s+spell",
+    ],
+    "enchantment_cast": [
+        r"whenever\s+you\s+cast\s+an?\s+enchantment",
+    ],
+    "own_spell_redirected": [
+        # Populated for spell-redirect-search commanders like Mishra
+    ],
+    "spell_from_exile": [
+        r"whenever\s+you\s+(?:cast\s+a\s+spell|play\s+a\s+card)\s+from\s+exile",
+    ],
+    "targeted_creature_spell": [
+        r"whenever\s+you\s+cast\s+an\s+instant\s+or\s+sorcery\s+spell\s+that\s+targets\s+a\s+creature",
+        r"\bheroic\b",
+    ],
+    "blink_flicker": [
+        r"when(?:ever)?\s+(?:~|this\s+creature|this\s+permanent)\s+enters",
+        r"if\s+(?:a\s+permanent|an\s+artifact\s+or\s+creature)\s+entering[^\n.]*triggers?\s+an\s+additional\s+time",
+    ],
+    "self_bounce": [
+        r"whenever\s+you\s+cast\s+a\s+creature\s+spell",
+        r"when(?:ever)?\s+(?:~|this\s+creature)\s+enters",
+    ],
+    "attack_trigger": [
+        r"whenever\s+(?:one\s+or\s+more|a|an|another|a\s+non-human)\s+creatures?\s+you\s+control\s+attacks?",
+        r"if\s+a\s+source\s+you\s+control\s+would\s+deal\s+damage[^\n.]*double",
+        r"if\s+a\s+creature\s+attacking\s+causes\s+a\s+triggered\s+ability",
+    ],
+    "combat_damage_evasion": [
+        r"\bninjutsu\b",
+        r"whenever\s+(?:a|one\s+or\s+more)\s+creatures?\s+you\s+control\s+deals?\s+combat\s+damage\s+to\s+a\s+player",
+        r"whenever\s+a\s+ninja\b",
+    ],
+    "defender_toughness": [
+        r"creatures?\s+you\s+control\s+with\s+defender",
+        r"whenever\s+a\s+creature\s+(?:you\s+control\s+)?with\s+defender\s+enters",
+    ],
+    "mana_ramp": [
+        r"whenever\s+you\s+tap\s+a\s+land\s+for\s+mana",
+        r"whenever\s+you\s+add\s+mana",
+    ],
+    "planeswalker_loyalty": [
+        r"activate\s+loyalty\s+abilities",
+        r"planeswalker\s+you\s+control",
+    ],
+    "equipment_attach": [
+        r"whenever\s+an?\s+(?:equipment|aura)\s+(?:enters|is\s+attached)",
+        r"equipped\s+creature",
+    ],
+}
+
+# Precompile ontology regexes once at module import for speed
+_COMPILED_PRODUCES: dict[str, list[re.Pattern[str]]] = {
+    ev: [re.compile(p, re.IGNORECASE) for p in pats] for ev, pats in PRODUCES_PATTERNS.items()
+}
+_COMPILED_CONSUMES: dict[str, list[re.Pattern[str]]] = {
+    ev: [re.compile(p, re.IGNORECASE) for p in pats] for ev, pats in CONSUMES_PATTERNS.items()
+}
+_COMPILED_INPUTS: dict[str, list[re.Pattern[str]]] = {
+    d: [re.compile(p, re.IGNORECASE) for p in pats] for d, pats in INPUT_PATTERNS.items()
+}
+_COMPILED_OUTPUTS: dict[str, list[re.Pattern[str]]] = {
+    d: [re.compile(p, re.IGNORECASE) for p in pats] for d, pats in OUTPUT_PATTERNS.items()
+}
+_COMPILED_TAGS: dict[str, list[re.Pattern[str]]] = {
+    t: [re.compile(p, re.IGNORECASE) for p in pats] for t, pats in MECHANICAL_TAG_PATTERNS.items()
+}
+
+
+def _singularize_subtype(word: str) -> str:
+    w = word.lower()
+    if w == "elves":
+        return "elf"
+    if w == "wolves":
+        return "wolf"
+    if w == "dwarves":
+        return "dwarf"
+    if w.endswith("ies") and len(w) > 4:
+        return w[:-3] + "y"
+    if w.endswith("ves") and len(w) > 4:
+        return w[:-3] + "f"
+    if w.endswith(("ses", "xes", "zes", "ches", "shes")) and len(w) > 4:
+        return w[:-2]
+    if w.endswith("s") and len(w) > 3 and not w.endswith(("ss", "us", "is")) and w not in {"uses", "dies", "goes", "does", "this", "thus"}:
+        return w[:-1]
+    return w
+
+
+def _pluralize_subtype(subtype: str) -> str:
+    s = subtype.lower()
+    if s.endswith(("s", "x", "z", "ch", "sh")):
+        return s + "es"
+    if s.endswith("y") and len(s) > 1 and s[-2] not in "aeiou":
+        return s[:-1] + "ies"
+    if s == "elf":
+        return "elves"
+    if s == "wolf":
+        return "wolves"
+    if s == "dwarf":
+        return "dwarves"
+    return s + "s"
 
 
 def is_spell_redirect_search_commander(cmd_vec: CardVector) -> bool:
@@ -433,27 +1009,27 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
         re.search(r"becomes?\s+the\s+target\s+of\s+a\s+spell(?:\s+or\s+ability)?\s+an\s+opponent\s+controls", oracle)
     )
 
-    for domain, patterns in INPUT_PATTERNS.items():
-        if domain == "creature_etb" and re.search(r"whenever\s+a\s+creature\s+(?:you\s+control\s+)?with\s+defender\s+enters", oracle, re.IGNORECASE):
+    for domain, patterns in _COMPILED_INPUTS.items():
+        if domain == "creature_etb" and re.search(r"whenever\s+a\s+creature\s+(?:you\s+control\s+)?with\s+defender\s+enters", oracle):
             # Prevent Arcades-style defender triggers from looping with generic ETB titans
             continue
         if domain == "graveyard_fill" and is_spell_redirect:
             # Mishra searches graveyard/hand/library for a same-name cast spell; not a mill/reanimator commander
             continue
         weight = 0.0
-        for pattern in patterns:
-            if re.search(pattern, oracle, re.IGNORECASE):
+        for pat in patterns:
+            if pat.search(oracle):
                 weight += 1.0
         if weight > 0.0:
             inputs[domain] = min(2.5, weight)
 
-    for domain, patterns in OUTPUT_PATTERNS.items():
+    for domain, patterns in _COMPILED_OUTPUTS.items():
         weight = 0.0
-        for pattern in patterns:
-            if domain == "graveyard_fill" and is_opponent_ward_trigger and "counter" in pattern:
+        for pat in patterns:
+            if domain == "graveyard_fill" and is_opponent_ward_trigger and "counter" in pat.pattern:
                 # Opponent-only ward/hexproof triggers (Frost Titan, Amulet of Safekeeping) do not fill graveyards
                 continue
-            if re.search(pattern, oracle, re.IGNORECASE):
+            if pat.search(oracle):
                 weight += 1.0
         if weight > 0.0:
             outputs[domain] = min(2.5, weight)
@@ -470,20 +1046,20 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
         and "opponent" not in oracle
     )
 
-    for tag, patterns in MECHANICAL_TAG_PATTERNS.items():
+    for tag, patterns in _COMPILED_TAGS.items():
         if tag in {"counters_own_spell", "exiles_own_spell", "payoff_on_death", "payoff_on_gy_permanent"} and not is_permanent:
             # One-shot instants/sorceries are not passive permanent engines
             continue
         if tag == "counters_own_spell" and (is_singleton_same_name_counter or is_free_cast_hoser):
             # Exclude Cephalid Shrine (X=0 in singleton) and Vexing Bauble (nonbos with Possibility Storm)
             continue
-        for pattern in patterns:
-            if re.search(pattern, oracle, re.IGNORECASE):
+        for pat in patterns:
+            if pat.search(oracle):
                 tags.add(tag)
                 break
 
     # Efficient single-target graveyard reanimation (e.g., Reanimate, Animate Dead) counts for mass_reanimation
-    if cmc <= 2.0 and re.search(r"return\s+target\s+creature\s+card\s+from\s+(?:a|any|your)\s+graveyard\s+to\s+the\s+battlefield", oracle, re.IGNORECASE):
+    if cmc <= 2.0 and re.search(r"return\s+target\s+creature\s+card\s+from\s+(?:a|any|your)\s+graveyard\s+to\s+the\s+battlefield", oracle):
         tags.add("mass_reanimation")
 
     # Defender creature tag (for Arcades-style toughness/defender decks)
@@ -527,6 +1103,223 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
             outputs["land_etb"] = 1.0
             innate_outputs.add("land_etb")
 
+    # =========================================================================
+    # v2 Producer / Consumer Graph Ontology Compilation (45+ events + tribal)
+    # =========================================================================
+    produces: dict[str, float] = {}
+    consumes: dict[str, float] = {}
+    innate_produces: set[str] = set()
+    raw_subtypes = {str(s).lower() for s in (card.get("subtypes") or []) if s}
+    tribes: set[str] = {s for s in raw_subtypes if s not in GENERIC_TRIBAL_EXCLUDES and len(s) > 2}
+
+    # Normalize self-references with word boundaries (e.g. "When Junji, the Midnight Sky dies" -> "When ~ dies")
+    clean_oracle = re.sub(r"\([^)]*\)", "", oracle)
+    norm_oracle = clean_oracle
+    if name:
+        name_lc = name.lower()
+        if len(name_lc) >= 3:
+            norm_oracle = re.sub(r"\b" + re.escape(name_lc) + r"\b", "~", norm_oracle)
+        if "," in name_lc:
+            short_name = name_lc.split(",", 1)[0].strip()
+            if len(short_name) >= 4:
+                norm_oracle = re.sub(r"\b" + re.escape(short_name) + r"\b", "~", norm_oracle)
+
+    is_opponent_only_mill = bool(
+        re.search(r"\b(?:target\s+opponent|each\s+opponent|opponents?)\s+mills?\b", clean_oracle)
+        and not re.search(r"\b(?:you|each\s+player|target\s+player)\s+mills?\b", clean_oracle)
+    )
+    is_opponent_only_discard = bool(
+        re.search(r"\b(?:unless\s+(?:that\s+player|an\s+opponent|they)|opponent\s+discards?|each\s+opponent\s+discards?)\b", clean_oracle)
+        and not re.search(r"\b(?:you\s+discard|discard\s+a\s+card,\s*draw|each\s+player\s+discards?|cycling)\b", clean_oracle)
+    )
+    for ev, pats in _COMPILED_PRODUCES.items():
+        if ev == "graveyard_fill" and (is_opponent_ward_trigger or is_opponent_only_mill):
+            continue
+        if ev == "card_discard_self" and is_opponent_only_discard:
+            continue
+        if ev == "counter_amplification" and not is_permanent:
+            continue
+        w = 0.0
+        for pat in pats:
+            if pat.search(norm_oracle):
+                w += 1.0
+        if w > 0.0:
+            produces[ev] = min(2.5, w)
+
+    card_has_counter_plan = has_counter_plan(oracle)
+    has_non_p1p1_counter_type = bool(
+        re.search(r"\b(?:loyalty|poison|experience|charge)\s+counters?\b", clean_oracle)
+    )
+    for ev, pats in _COMPILED_CONSUMES.items():
+        if ev in {"graveyard_fill", "graveyard_reanimate"} and is_spell_redirect:
+            continue
+        if ev == "creature_etb" and re.search(r"whenever\s+a\s+creature\s+(?:you\s+control\s+)?with\s+defender\s+enters", norm_oracle):
+            continue
+        if ev == "proliferate" and not (card_has_counter_plan or has_non_p1p1_counter_type):
+            continue
+        if ev in {"counter_placed", "counter_amplification"} and not card_has_counter_plan:
+            # Incidental self-counter rewards (Korvold/Yahenni/Grimgrin) must not consume counter engines
+            continue
+        w = 0.0
+        for pat in pats:
+            if pat.search(norm_oracle):
+                w += 1.0
+        if w > 0.0:
+            consumes[ev] = min(2.5, w)
+
+    # Special directional ontology mappings matching mechanical tag guards
+    if is_spell_redirect:
+        consumes["own_spell_redirected"] = 2.5
+        if "artifact" in oracle:
+            consumes["artifact_cast"] = max(consumes.get("artifact_cast", 0.0), 1.5)
+    if "counters_own_spell" in tags:
+        produces["own_spell_redirected"] = max(produces.get("own_spell_redirected", 0.0), 2.0)
+    if "exiles_own_spell" in tags:
+        produces["own_spell_redirected"] = max(produces.get("own_spell_redirected", 0.0), 2.5)
+    if "is_defender_creature" in tags:
+        produces["defender_toughness"] = max(produces.get("defender_toughness", 0.0), 1.5)
+    if "evasive_enabler" in tags:
+        produces["combat_damage_evasion"] = max(produces.get("combat_damage_evasion", 0.0), 1.5)
+    if "payoff_on_targeted_spell" in tags:
+        if "instant" in type_line or "sorcery" in type_line:
+            produces["targeted_creature_spell"] = max(produces.get("targeted_creature_spell", 0.0), 1.5)
+        else:
+            consumes["targeted_creature_spell"] = max(consumes.get("targeted_creature_spell", 0.0), 1.5)
+    if "payoff_on_gy_permanent" in tags:
+        produces["graveyard_permanent_cast"] = max(produces.get("graveyard_permanent_cast", 0.0), 1.0)
+    if "mass_reanimation" in tags:
+        produces["graveyard_reanimate"] = max(produces.get("graveyard_reanimate", 0.0), 2.0)
+    if "payoff_on_death" in tags:
+        consumes["creature_dies"] = max(consumes.get("creature_dies", 0.0), 2.0)
+    if "payoff_on_discard" in tags:
+        consumes["card_discard_opponent"] = max(consumes.get("card_discard_opponent", 0.0), 1.5)
+        if "you discard" in oracle or "madness" in oracle or "you cycle" in oracle:
+            consumes["card_discard_self"] = max(consumes.get("card_discard_self", 0.0), 1.5)
+    if "payoff_on_hellbent" in tags:
+        consumes["empty_hand_hellbent"] = max(consumes.get("empty_hand_hellbent", 0.0), 2.0)
+    if "payoff_on_opponent_draw" in tags:
+        # Wheel spells (discard hand + draw) PRODUCE opponent draw/discard rather than consuming opponent draw
+        # Use reminder-text-stripped clean_oracle so Cipher reminder text (Whispering Madness) never breaks detection
+        is_wheel_spell = (
+            "each player discards" in clean_oracle
+            and "draws" in clean_oracle
+            and "whenever" not in clean_oracle
+        )
+        if is_wheel_spell:
+            produces["card_draw_opponent"] = max(produces.get("card_draw_opponent", 0.0), 2.0)
+            produces["card_discard_opponent"] = max(produces.get("card_discard_opponent", 0.0), 2.0)
+            consumes.pop("card_draw_opponent", None)
+        else:
+            consumes["card_draw_opponent"] = max(consumes.get("card_draw_opponent", 0.0), 2.0)
+    if "payoff_on_landfall" in tags:
+        consumes["land_etb"] = max(consumes.get("land_etb", 0.0), 1.5)
+    if "payoff_on_counter" in tags and is_permanent:
+        consumes["counter_placed"] = max(consumes.get("counter_placed", 0.0), 1.5)
+    if "payoff_on_enchantress" in tags:
+        consumes["enchantment_cast"] = max(consumes.get("enchantment_cast", 0.0), 1.5)
+    if "payoff_on_evasive_combat" in tags:
+        consumes["combat_damage_evasion"] = max(consumes.get("combat_damage_evasion", 0.0), 2.0)
+    if "payoff_on_attack_trigger" in tags:
+        consumes["attack_trigger"] = max(consumes.get("attack_trigger", 0.0), 1.5)
+    if "payoff_on_bounce_recast" in tags:
+        if "return" in oracle and "owner's hand" in oracle:
+            produces["self_bounce"] = max(produces.get("self_bounce", 0.0), 1.5)
+        if "cast a creature spell" in oracle:
+            consumes["creature_cast"] = max(consumes.get("creature_cast", 0.0), 1.5)
+    if "planeswalker" in type_line:
+        produces["planeswalker_loyalty"] = max(produces.get("planeswalker_loyalty", 0.0), 1.5)
+    if "equipment" in type_line or "aura" in type_line:
+        produces["equipment_attach"] = max(produces.get("equipment_attach", 0.0), 1.0)
+    # Tribal complementarity: creature subtypes produce tribal:<t> ONLY for explicit tribal consumers
+    # (never forms similarity loops between two vanilla creatures of the same type)
+    for tr in tribes:
+        tr_key = f"tribal:{tr}"
+        if "creature" in type_line:
+            produces[tr_key] = 1.0
+            innate_produces.add(tr_key)
+        pl = _pluralize_subtype(tr)
+        if (
+            f"other {tr}" in oracle
+            or f"other {pl}" in oracle
+            or f"{pl} you control" in oracle
+            or f"whenever a {tr}" in oracle
+            or f"whenever an {tr}" in oracle
+            or f"whenever another {tr}" in oracle
+            or f"for each {tr}" in oracle
+            or f"{tr} spells you cast" in oracle
+            or f"{tr} spells" in oracle
+            or f"{tr} creature card" in oracle
+            or f"{tr} card" in oracle
+        ):
+            consumes[tr_key] = 2.0
+
+    # Also record tribal consumer references to subtypes NOT on the card itself (e.g., enchantments/artifacts/cost reducers that care about a tribe)
+    _tribal_non_subtypes = {
+        "time", "turn", "player", "opponent", "card", "spell", "permanent",
+        "nonland", "nontoken", "instant", "sorcery", "land", "nonhuman", "non",
+        "creature", "artifact", "enchantment", "planeswalker", "historic", "legendary",
+        "colorless", "multicolored", "multicolor", "monocolored", "arcane", "snow", "battle", "aura",
+        "equipment", "saga", "vehicle", "kindred", "tribal", "basic", "common", "mana",
+        "white", "blue", "black", "red", "green", "all", "any", "each", "your", "this",
+        "plains", "island", "swamp", "mountain", "forest", "wastes", "desert",
+        "noncreature", "commander", "tapped", "untapped", "attacking", "blocking",
+        "modified", "equipped", "enchanted", "flash", "flying", "deathtouch", "trample",
+        "haste", "vigilance", "lifelink", "defender", "token", "other", "power", "toughness",
+    }
+    def _record_tribal_consumer(raw_word: str, weight: float = 1.8) -> None:
+        w = raw_word.lower()
+        if w in GENERIC_TRIBAL_EXCLUDES or w in _tribal_non_subtypes or len(w) < 3:
+            return
+        tr_norm = _singularize_subtype(w)
+        if tr_norm not in GENERIC_TRIBAL_EXCLUDES and tr_norm not in _tribal_non_subtypes:
+            consumes[f"tribal:{tr_norm}"] = max(consumes.get(f"tribal:{tr_norm}", 0.0), weight)
+
+    if re.search(r"\b(?:other|whenever\s+a|whenever\s+an|for\s+each|spells?\s+you\s+cast|as\s+long\s+as\s+you\s+control)\b", clean_oracle):
+        for tr_m in re.finditer(r"(?:other|whenever\s+an?|whenever\s+another|for\s+each)\s+([a-z]{3,16})\s+(?:you\s+control|enters|dies|attacks|deals|card|spell|creature)", clean_oracle):
+            _record_tribal_consumer(tr_m.group(1), 1.8)
+        for tr_m in re.finditer(r"\b([a-z]{3,16})\s+spells?\s+you\s+cast\s+cost\s+\{\d+\}\s+less", clean_oracle):
+            _record_tribal_consumer(tr_m.group(1), 2.0)
+        for tr_m in re.finditer(r"as\s+long\s+as\s+you\s+control\s+an?\s+([a-z]{3,16})\b", clean_oracle):
+            _record_tribal_consumer(tr_m.group(1), 1.6)
+
+    # Track innate type-line produces separately (ONLY when not already actively produced by oracle text)
+    if "instant" in type_line or "sorcery" in type_line:
+        if "instant_sorcery_cast" not in produces:
+            produces["instant_sorcery_cast"] = 0.8
+            innate_produces.add("instant_sorcery_cast")
+        if "spell_cast_any" not in produces:
+            produces["spell_cast_any"] = 0.8
+            innate_produces.add("spell_cast_any")
+    if "creature" in type_line:
+        if "creature_etb" not in produces:
+            produces["creature_etb"] = 0.8
+            innate_produces.add("creature_etb")
+        if "creature_cast" not in produces:
+            produces["creature_cast"] = 0.8
+            innate_produces.add("creature_cast")
+    if "artifact" in type_line:
+        if "artifact_etb" not in produces:
+            produces["artifact_etb"] = 0.8
+            innate_produces.add("artifact_etb")
+        if "artifact_cast" not in produces:
+            produces["artifact_cast"] = 0.8
+            innate_produces.add("artifact_cast")
+    if "enchantment" in type_line:
+        if "enchantment_etb" not in produces:
+            produces["enchantment_etb"] = 0.8
+            innate_produces.add("enchantment_etb")
+        if "enchantment_cast" not in produces:
+            produces["enchantment_cast"] = 0.8
+            innate_produces.add("enchantment_cast")
+    if "land" in type_line:
+        if "land_etb" not in produces:
+            produces["land_etb"] = 0.8
+            innate_produces.add("land_etb")
+
+    # Down-weight incidental self-counters (Korvold/Yahenni/Grimgrin) so they stay secondary
+    if "counter_placed" in produces and not has_counter_plan(oracle):
+        produces["counter_placed"] = min(produces["counter_placed"], 0.4)
+
     return CardVector(
         name=name,
         type_line=type_line,
@@ -537,7 +1330,12 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
         tags=tags,
         innate_outputs=innate_outputs,
         is_permanent=is_permanent,
-        is_repeatable=is_repeatable
+        is_repeatable=is_repeatable,
+        produces=produces,
+        consumes=consumes,
+        innate_produces=innate_produces,
+        tribes=tribes,
+        is_commander_vec=bool(card.get("is_commander")),
     )
 
 
@@ -900,4 +1698,591 @@ def evaluate_candidate_in_deck(
         "has_closed_loop": has_closed_loop,
         "interaction_notes": unique_notes,
         "mana_pool_url": mana_pool_url,
+    }
+
+
+# =============================================================================
+# Loreweaver Synergy Engine v2: Directed Graph Scoring, Marginal Gain & Coherence
+# =============================================================================
+
+_INNATE_TYPE_EVENTS: frozenset[str] = frozenset({
+    "creature_etb",
+    "artifact_etb",
+    "enchantment_etb",
+    "land_etb",
+    "instant_sorcery_cast",
+    "spell_cast_any",
+    "creature_cast",
+    "artifact_cast",
+    "enchantment_cast",
+})
+
+# High-value complementarity event weights (directionally amplifies true payoffs)
+_EVENT_EDGE_WEIGHTS: dict[str, float] = {
+    "own_spell_redirected": 4.0,
+    "death_trigger_double": 3.0,
+    "creature_dies": 2.4,
+    "artifact_dies": 2.0,
+    "card_draw_opponent": 2.6,
+    "card_discard_opponent": 2.4,
+    "empty_hand_hellbent": 2.4,
+    "madness_cast": 2.2,
+    "counter_amplification": 2.6,
+    "proliferate": 2.4,
+    "defender_toughness": 2.6,
+    "combat_damage_evasion": 2.6,
+    "extra_land_drop": 2.4,
+    "land_etb": 2.0,
+    "self_bounce": 2.4,
+    "targeted_creature_spell": 2.4,
+    "spell_from_exile": 2.3,
+    "blink_flicker": 2.3,
+    "graveyard_reanimate": 2.3,
+    "graveyard_permanent_cast": 2.1,
+    "attack_trigger": 2.2,
+    "enchantment_cast": 2.1,
+    "artifact_cast": 2.0,
+    "creature_cast": 2.0,
+    "treasure_token": 1.9,
+    "token_created": 1.8,
+    "sacrifice_outlet": 1.9,
+    "sacrifice_fodder": 1.8,
+    "life_gain": 1.6,
+    "life_loss_opponent": 1.7,
+    "hand_size_high": 1.9,
+    "planeswalker_loyalty": 2.0,
+    "equipment_attach": 1.8,
+    "mana_ramp": 0.9,
+}
+
+
+def _event_label(ev: str) -> str:
+    if ev.startswith("tribal:"):
+        return f"{ev.split(':', 1)[1].capitalize()} tribal"
+    return EVENT_LABELS.get(ev, ev.replace("_", " "))
+
+
+def _event_weight(ev: str) -> float:
+    if ev.startswith("tribal:"):
+        return 2.4
+    return _EVENT_EDGE_WEIGHTS.get(ev, 1.3)
+
+
+def evaluate_directed_edges(
+    cand_vec: CardVector | None,
+    target_vec: CardVector | None,
+    is_commander: bool = False,
+) -> tuple[float, list[tuple[str, float]], list[tuple[str, float]], bool, list[str]]:
+    """Evaluate directed producer->consumer ontology edges between two CardVectors.
+
+    Strictly suppresses innate type-line self-loops so generic goodstuff never scores from
+    card type alone. Allows innate type-line produces ONLY when the target is an explicit
+    commander/consumer trigger for tribal complementarity or explicit cast/ETB triggers
+    (never forming closed loops from innate produces).
+    """
+    if cand_vec is None or target_vec is None:
+        return (0.0, [], [], False, [])
+
+    # Suppress innate artifact_cast credit on spell-redirect commanders for nonbos / opponent-only ward cards
+    suppress_innate_redirect_nonbo = False
+    if is_commander and is_spell_redirect_search_commander(target_vec):
+        cand_o = cand_vec.oracle_text
+        is_free_hoser = (
+            "no mana was spent to cast it" in cand_o
+            and "counter that spell" in cand_o
+            and "opponent" not in cand_o
+        )
+        is_opp_ward = bool(
+            re.search(r"becomes?\s+the\s+target\s+of\s+a\s+spell(?:\s+or\s+ability)?\s+an\s+opponent\s+controls", cand_o)
+        )
+        if is_free_hoser or is_opp_ward:
+            suppress_innate_redirect_nonbo = True
+
+    death_doubled = (
+        "death_trigger_double" in cand_vec.produces
+        or "death_trigger_double" in target_vec.produces
+    )
+
+    fwd_edges: list[tuple[str, float]] = []
+    bwd_edges: list[tuple[str, float]] = []
+    fwd_non_innate: set[str] = set()
+    bwd_non_innate: set[str] = set()
+
+    # Forward: cand PRODUCES e -> target CONSUMES e
+    for ev, prod_w in cand_vec.produces.items():
+        cons_w = target_vec.consumes.get(ev, 0.0)
+        if cons_w <= 0.0:
+            continue
+        is_innate = ev in cand_vec.innate_produces
+        if is_innate:
+            if suppress_innate_redirect_nonbo and ev == "artifact_cast":
+                continue
+            if not (ev.startswith("tribal:") or (is_commander and ev in {"artifact_cast", "creature_cast", "enchantment_cast", "instant_sorcery_cast", "land_etb"})):
+                continue
+        ew = _event_weight(ev)
+        if ev == "creature_dies" and death_doubled:
+            ew *= 1.8
+        edge_score = prod_w * cons_w * ew * (0.45 if is_innate and not ev.startswith("tribal:") else 1.0)
+        fwd_edges.append((ev, edge_score))
+        if not is_innate:
+            fwd_non_innate.add(ev)
+
+    # Backward: target PRODUCES e -> cand CONSUMES e
+    for ev, prod_w in target_vec.produces.items():
+        cons_w = cand_vec.consumes.get(ev, 0.0)
+        if cons_w <= 0.0:
+            continue
+        is_innate = ev in target_vec.innate_produces
+        if is_innate:
+            if not ev.startswith("tribal:"):
+                continue
+        ew = _event_weight(ev)
+        if ev == "creature_dies" and death_doubled:
+            ew *= 1.8
+        edge_score = prod_w * cons_w * ew
+        bwd_edges.append((ev, edge_score))
+        if not is_innate:
+            bwd_non_innate.add(ev)
+
+    if not fwd_edges and not bwd_edges:
+        return (0.0, [], [], False, [])
+
+    fwd_edges.sort(key=lambda item: item[1], reverse=True)
+    bwd_edges.sort(key=lambda item: item[1], reverse=True)
+
+    is_closed_loop = bool(
+        fwd_non_innate and bwd_non_innate and any(f != b for f in fwd_non_innate for b in bwd_non_innate)
+    )
+    loop_mult = 1.65 if (is_closed_loop and cand_vec.is_repeatable and target_vec.is_repeatable) else (1.25 if is_closed_loop else 1.0)
+    cmd_mult = 2.5 if is_commander else 1.0
+
+    raw_sum = sum(w for _, w in fwd_edges) + sum(w for _, w in bwd_edges)
+    score = raw_sum * loop_mult * cmd_mult * 8.0
+
+    notes: list[str] = []
+    if is_commander:
+        best_fwd_w = fwd_edges[0][1] if fwd_edges else -1.0
+        best_bwd_w = bwd_edges[0][1] if bwd_edges else -1.0
+        if best_fwd_w >= best_bwd_w and fwd_edges:
+            top_ev = fwd_edges[0][0]
+            if top_ev == "own_spell_redirected":
+                notes.append(f"Redirects your cast spell into library/graveyard for {target_vec.name}")
+            else:
+                notes.append(f"Feeds {target_vec.name}'s {_event_label(top_ev)} trigger")
+        elif bwd_edges:
+            top_ev = bwd_edges[0][0]
+            notes.append(f"Pays off {target_vec.name}'s {_event_label(top_ev)} output")
+
+    return (score, fwd_edges, bwd_edges, is_closed_loop, notes)
+
+
+def _format_marginal_reason(
+    cand_vec: CardVector,
+    cmd_vec: CardVector,
+    top_cmd_ev: tuple[str, str] | None,
+    top_deck_ev: tuple[str, str, int] | None,
+    role: str,
+    death_doubled: bool,
+    has_mech_signal: bool,
+) -> str:
+    """Build a crisp, deterministic explanation for why a card was picked."""
+    parts: list[str] = []
+    if top_cmd_ev:
+        direction, ev = top_cmd_ev
+        lbl = _event_label(ev)
+        if ev == "own_spell_redirected":
+            parts.append(f"Redirects your cast spell for {cmd_vec.name}")
+        elif direction == "fwd":
+            parts.append(f"Feeds {cmd_vec.name}'s {lbl} plan")
+        else:
+            suffix = " (doubled)" if (ev == "creature_dies" and death_doubled) else ""
+            parts.append(f"Pays off {cmd_vec.name}'s {lbl}{suffix}")
+    if top_deck_ev:
+        direction, ev, cnt = top_deck_ev
+        lbl = _event_label(ev)
+        if direction == "bwd":
+            suffix = f", doubled by {cmd_vec.name}" if (ev == "creature_dies" and death_doubled) else ""
+            parts.append(f"pays off {cnt} {lbl} producer{'s' if cnt != 1 else ''} in this deck{suffix}")
+        else:
+            parts.append(f"feeds {cnt} {lbl} consumer{'s' if cnt != 1 else ''} in this deck")
+    if parts:
+        text = "; ".join(parts)
+        return text[0].upper() + text[1:]
+    if has_mech_signal:
+        return f"On-archetype {role} pick matching {cmd_vec.name}'s plan"
+    cmc_str = int(cand_vec.cmc) if float(cand_vec.cmc).is_integer() else round(float(cand_vec.cmc), 1)
+    return f"Curve-efficient {cmc_str} CMC {role} slot (standalone role card)"
+
+
+def compute_marginal_graph_gain(
+    cand_vec: CardVector | None,
+    cmd_vec: CardVector | None,
+    deck_produces: dict[str, float] | None,
+    deck_consumes: dict[str, float] | None,
+    role: str = "synergy",
+    has_mech_signal: bool = False,
+    redundancy_weight: float = 0.55,
+    orphan_penalty: float = 120.0,
+    apply_orphan_penalty: bool = True,
+    deck_prod_counts: dict[str, int] | None = None,
+    deck_cons_counts: dict[str, int] | None = None,
+    cmd_edge_result: tuple[float, list[tuple[str, float]], list[tuple[str, float]], bool, list[str]] | None = None,
+    compute_reason: bool = True,
+    core_events: set[str] | None = None,
+) -> dict[str, Any]:
+    """Score a candidate's marginal graph gain against commander + currently selected deck."""
+    if cand_vec is None or cmd_vec is None:
+        return {
+            "marginal_score": 0.0,
+            "cmd_score": 0.0,
+            "deck_score": 0.0,
+            "redundancy_drag": 0.0,
+            "orphan_drag": 0.0,
+            "has_cmd_edge": False,
+            "has_deck_edge": False,
+            "is_closed_loop": False,
+            "is_orphan": True,
+            "matched_events": [],
+            "reason": "",
+        }
+    deck_produces = deck_produces or {}
+    deck_consumes = deck_consumes or {}
+
+    if cmd_edge_result is None:
+        cmd_score, cmd_fwd, cmd_bwd, cmd_loop, _ = evaluate_directed_edges(cand_vec, cmd_vec, is_commander=True)
+    else:
+        cmd_score, cmd_fwd, cmd_bwd, cmd_loop, _ = cmd_edge_result
+    death_doubled = "death_trigger_double" in cmd_vec.produces
+
+    top_cmd_ev: tuple[str, str] | None = None
+    if cmd_fwd or cmd_bwd:
+        best_fwd = cmd_fwd[0] if cmd_fwd else ("", -1.0)
+        best_bwd = cmd_bwd[0] if cmd_bwd else ("", -1.0)
+        top_cmd_ev = ("fwd", best_fwd[0]) if best_fwd[1] >= best_bwd[1] else ("bwd", best_bwd[0])
+
+    # Deck-level marginal edge gain (concave log1p scaling rewards balanced producer/consumer ecosystems)
+    deck_gain = 0.0
+    matched_events: dict[str, float] = {}
+    top_deck_ev: tuple[str, str, int] | None = None
+    top_deck_gain = 0.0
+    has_deck_edge = False
+
+    # Candidate CONSUMES event e that deck PRODUCES
+    for ev, cons_w in cand_vec.consumes.items():
+        if ev == "mana_ramp":
+            continue
+        supply = deck_produces.get(ev, 0.0)
+        if supply <= 0.0:
+            continue
+        ew = _event_weight(ev)
+        if ev == "creature_dies" and death_doubled:
+            ew *= 1.5
+        # Balanced bonus when consumers are rarer than producers (stronger once heavily imbalanced)
+        demand = deck_consumes.get(ev, 0.0)
+        if supply > demand + 3.0:
+            scarcity_mult = 1.6
+        elif supply > demand + 1.0:
+            scarcity_mult = 1.25
+        elif demand > supply + 3.0:
+            scarcity_mult = 0.85
+        else:
+            scarcity_mult = 1.0
+        g = cons_w * math.log1p(supply) * ew * scarcity_mult * 4.5
+        deck_gain += g
+        matched_events[ev] = matched_events.get(ev, 0.0) + g
+        has_deck_edge = True
+        if g > top_deck_gain:
+            top_deck_gain = g
+            exact_cnt = deck_prod_counts.get(ev, 0) if deck_prod_counts is not None else int(round(supply))
+            top_deck_ev = ("bwd", ev, max(1, exact_cnt))
+
+    # Candidate PRODUCES event e that deck CONSUMES (excluding generic innate type-lines except tribal)
+    for ev, prod_w in cand_vec.produces.items():
+        if ev == "mana_ramp":
+            continue
+        if ev in cand_vec.innate_produces and not ev.startswith("tribal:"):
+            continue
+        demand = deck_consumes.get(ev, 0.0)
+        if demand <= 0.0:
+            continue
+        ew = _event_weight(ev)
+        if ev == "creature_dies" and death_doubled:
+            ew *= 1.5
+        supply = deck_produces.get(ev, 0.0)
+        scarcity_mult = 1.25 if demand > supply + 1.0 else (0.85 if supply > demand + 3.0 else 1.0)
+        g = prod_w * math.log1p(demand) * ew * scarcity_mult * 4.0
+        deck_gain += g
+        matched_events[ev] = matched_events.get(ev, 0.0) + g
+        has_deck_edge = True
+        if g > top_deck_gain:
+            top_deck_gain = g
+            exact_cnt = deck_cons_counts.get(ev, 0) if deck_cons_counts is not None else int(round(demand))
+            top_deck_ev = ("fwd", ev, max(1, exact_cnt))
+
+    # Redundancy penalty: gently discourages oversaturating a single non-tribal, non-core event
+    if core_events is None:
+        core_events = set(cmd_vec.consumes.keys()) | (set(cmd_vec.produces.keys()) - cmd_vec.innate_produces)
+    redundancy_drag = 0.0
+    for ev, prod_w in cand_vec.produces.items():
+        if ev in cand_vec.innate_produces or ev == "mana_ramp" or ev.startswith("tribal:"):
+            continue
+        sat = deck_produces.get(ev, 0.0)
+        thresh = 14.0 if ev in core_events else 8.0
+        if sat > thresh:
+            redundancy_drag += min(1.0, prod_w) * (sat - thresh) * redundancy_weight
+    for ev, cons_w in cand_vec.consumes.items():
+        if ev == "mana_ramp" or ev.startswith("tribal:"):
+            continue
+        sat = deck_consumes.get(ev, 0.0)
+        thresh = 14.0 if ev in core_events else 8.0
+        if sat > thresh:
+            redundancy_drag += min(1.0, cons_w) * (sat - thresh) * redundancy_weight
+    redundancy_drag = min(18.0, redundancy_drag)
+
+    # Cap deck_gain so commander-directed plan always stays primary over generic deck echo
+    deck_gain = min(90.0, deck_gain)
+    has_cmd_edge = bool(cmd_fwd or cmd_bwd)
+    is_connected = has_cmd_edge or has_deck_edge or has_mech_signal
+    orphan_drag = orphan_penalty if (apply_orphan_penalty and role == "synergy" and not is_connected) else 0.0
+
+    if compute_reason:
+        # Keep top 3 matched event IDs for lightweight explainability
+        top_events = [
+            ev for ev, _ in sorted(
+                {**{ev: v for ev, v in matched_events.items()},
+                 **({top_cmd_ev[1]: 999.0} if top_cmd_ev else {})}.items(),
+                key=lambda item: item[1],
+                reverse=True,
+            )[:3]
+        ]
+        reason = _format_marginal_reason(
+            cand_vec=cand_vec,
+            cmd_vec=cmd_vec,
+            top_cmd_ev=top_cmd_ev,
+            top_deck_ev=top_deck_ev,
+            role=role,
+            death_doubled=death_doubled,
+            has_mech_signal=has_mech_signal,
+        )
+    else:
+        top_events = []
+        reason = ""
+
+    return {
+        "marginal_score": round(cmd_score + deck_gain - redundancy_drag - orphan_drag, 4),
+        "cmd_score": round(cmd_score, 4),
+        "deck_score": round(deck_gain, 4),
+        "redundancy_drag": round(redundancy_drag, 4),
+        "orphan_drag": round(orphan_drag, 4),
+        "has_cmd_edge": has_cmd_edge,
+        "has_deck_edge": has_deck_edge,
+        "is_closed_loop": cmd_loop,
+        "is_orphan": not is_connected,
+        "matched_events": top_events,
+        "reason": reason,
+    }
+
+
+def _primary_plan_events(cmd_vec: CardVector, detected_archetypes: set[str] | None = None) -> set[str]:
+    """Identify the commander's primary mechanical plan events for plan-coherence scoring."""
+    plan: set[str] = set()
+    for ev in cmd_vec.produces:
+        if ev not in cmd_vec.innate_produces and ev != "mana_ramp":
+            plan.add(ev)
+    for ev in cmd_vec.consumes:
+        if ev != "mana_ramp":
+            plan.add(ev)
+    if "death_trigger_double" in plan:
+        plan.add("creature_dies")
+    if "own_spell_redirected" in plan:
+        plan.add("artifact_cast")
+    if "proliferate" in plan:
+        plan.add("counter_placed")
+    # Pull tribal:<tribe> only when tribal archetype is active (avoiding human/wizard noise)
+    if detected_archetypes:
+        for arch in detected_archetypes:
+            if arch.startswith("tribal:"):
+                plan.add(arch)
+    return plan
+
+
+def compute_plan_coherence(
+    commander: dict[str, Any] | None,
+    categorized_or_cards: dict[str, list[dict[str, Any]]] | list[dict[str, Any]] | None,
+    detected_archetypes: set[str] | list[str] | None = None,
+    vec_cache: dict[str, CardVector] | None = None,
+    partner_commanders: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Compute deck-wide Plan Coherence % and orphan list using the producer/consumer graph.
+
+    A nonland card is:
+      - directly connected: has >=1 directed produce/consume edge with a commander (or shares a non-innate plan event complement)
+      - plan-connected (2-hop): directly connected OR has >=1 real directed edge with a directly connected card
+      - orphan: zero real directed produce/consume edges to the commander's primary plan
+    """
+    if not commander:
+        return {
+            "coherence_pct": 0.0,
+            "direct_commander_edges_pct": 0.0,
+            "connected_count": 0,
+            "nonland_count": 0,
+            "orphan_count": 0,
+            "orphans": [],
+            "synergy_coherence_pct": 0.0,
+            "synergy_orphan_count": 0,
+            "synergy_orphans": [],
+            "primary_plan_events": [],
+            "event_balance": {},
+        }
+
+    def _get_cached_vec(card_obj: dict[str, Any]) -> CardVector:
+        if vec_cache is not None:
+            nl_k = str(card_obj.get("name") or "").strip().lower()
+            v = vec_cache.get(nl_k)
+            if v is not None:
+                return v
+            v = compile_card_vector(card_obj)
+            if nl_k:
+                vec_cache[nl_k] = v
+            return v
+        return compile_card_vector(card_obj)
+
+    all_cmd_objs = [commander] + [p for p in (partner_commanders or []) if p and str(p.get("name") or "").strip().lower() != str(commander.get("name") or "").strip().lower()]
+    cmd_names_lc = {str(c.get("name") or "").strip().lower() for c in all_cmd_objs if c.get("name")}
+    cmd_vecs = [_get_cached_vec(c) for c in all_cmd_objs]
+    arch_set = set(detected_archetypes) if detected_archetypes else set()
+    primary_events: set[str] = set()
+    for cv in cmd_vecs:
+        primary_events.update(_primary_plan_events(cv, arch_set))
+        if not detected_archetypes:
+            for ev in cv.consumes:
+                if ev.startswith("tribal:"):
+                    primary_events.add(ev)
+
+    # Collect unique nonland cards & track synergy-slot subset
+    nonlands: list[tuple[str, dict[str, Any], CardVector]] = []
+    seen_nonlands: set[str] = set()
+    if isinstance(categorized_or_cards, dict):
+        for role, cards in categorized_or_cards.items():
+            if role in {"commander", "lands"}:
+                continue
+            for c in (cards or []):
+                if not c:
+                    continue
+                tl = (c.get("type_line") or "").lower()
+                c_nl = str(c.get("name") or "").strip().lower()
+                if "land" in tl or c_nl in cmd_names_lc or (c_nl and c_nl in seen_nonlands):
+                    continue
+                if c_nl:
+                    seen_nonlands.add(c_nl)
+                nonlands.append((role, c, _get_cached_vec(c)))
+    else:
+        for c in (categorized_or_cards or []):
+            if not c:
+                continue
+            tl = (c.get("type_line") or "").lower()
+            c_nl = str(c.get("name") or "").strip().lower()
+            if "land" in tl or c_nl in cmd_names_lc or (c_nl and c_nl in seen_nonlands):
+                continue
+            if c_nl:
+                seen_nonlands.add(c_nl)
+            nonlands.append(("mainboard", c, _get_cached_vec(c)))
+
+    if not nonlands:
+        return {
+            "coherence_pct": 0.0,
+            "direct_commander_edges_pct": 0.0,
+            "connected_count": 0,
+            "nonland_count": 0,
+            "orphan_count": 0,
+            "orphans": [],
+            "synergy_coherence_pct": 0.0,
+            "synergy_orphan_count": 0,
+            "synergy_orphans": [],
+            "primary_plan_events": sorted(primary_events),
+            "event_balance": {},
+        }
+
+    # Hop 1: Direct edges to any commander's real produces/consumes (or explicit tribal/plan match)
+    direct_idx: set[int] = set()
+    direct_prod_evs: set[str] = set()
+    direct_cons_evs: set[str] = set()
+    for i, (_, _, cvec) in enumerate(nonlands):
+        is_direct = False
+        for cv in cmd_vecs:
+            score, fwd, bwd, _, _ = evaluate_directed_edges(cvec, cv, is_commander=True)
+            if score > 0.0 and (fwd or bwd):
+                is_direct = True
+                break
+        if not is_direct and any(ev.startswith("tribal:") and ev in cvec.produces for ev in primary_events):
+            is_direct = True
+        if is_direct:
+            direct_idx.add(i)
+            for ev in cvec.produces:
+                if ev not in cvec.innate_produces or ev.startswith("tribal:"):
+                    direct_prod_evs.add(ev)
+            for ev in cvec.consumes:
+                direct_cons_evs.add(ev)
+
+    # Hop 2: O(N * E) inverted event index lookup against directly-connected plan cards
+    connected_idx: set[int] = set(direct_idx)
+    for i, (_, _, cvec) in enumerate(nonlands):
+        if i in connected_idx:
+            continue
+        if any(ev in direct_prod_evs for ev in cvec.consumes):
+            connected_idx.add(i)
+            continue
+        if any((ev not in cvec.innate_produces or ev.startswith("tribal:")) and ev in direct_cons_evs for ev in cvec.produces):
+            connected_idx.add(i)
+
+    orphans: list[str] = []
+    synergy_total = 0
+    synergy_orphans: list[str] = []
+    for i, (role, card, _) in enumerate(nonlands):
+        c_display_name = str(card.get("name") or "")
+        if role == "synergy":
+            synergy_total += 1
+        if i not in connected_idx:
+            orphans.append(c_display_name)
+            if role == "synergy":
+                synergy_orphans.append(c_display_name)
+
+    # Producer/consumer event balance across commander(s) + nonlands
+    prod_counts: dict[str, int] = {}
+    cons_counts: dict[str, int] = {}
+    for v in cmd_vecs + [cv for _, _, cv in nonlands]:
+        for ev in v.produces:
+            if ev in v.innate_produces or ev == "mana_ramp":
+                continue
+            prod_counts[ev] = prod_counts.get(ev, 0) + 1
+        for ev in v.consumes:
+            if ev == "mana_ramp":
+                continue
+            cons_counts[ev] = cons_counts.get(ev, 0) + 1
+
+    active_evs = sorted(
+        set(prod_counts.keys()) | set(cons_counts.keys()),
+        key=lambda e: prod_counts.get(e, 0) + cons_counts.get(e, 0),
+        reverse=True,
+    )[:12]
+    event_balance = {
+        e: {"producers": prod_counts.get(e, 0), "consumers": cons_counts.get(e, 0)}
+        for e in active_evs
+    }
+
+    total_n = len(nonlands)
+    conn_n = len(connected_idx)
+    direct_n = len(direct_idx)
+    return {
+        "coherence_pct": round(100.0 * conn_n / total_n, 1),
+        "direct_commander_edges_pct": round(100.0 * direct_n / total_n, 1),
+        "connected_count": conn_n,
+        "nonland_count": total_n,
+        "orphan_count": len(orphans),
+        "orphans": orphans,
+        "synergy_coherence_pct": round(100.0 * (synergy_total - len(synergy_orphans)) / synergy_total, 1) if synergy_total else 100.0,
+        "synergy_orphan_count": len(synergy_orphans),
+        "synergy_orphans": synergy_orphans,
+        "primary_plan_events": sorted(primary_events),
+        "event_balance": event_balance,
     }
