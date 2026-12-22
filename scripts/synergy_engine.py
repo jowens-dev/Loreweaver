@@ -162,7 +162,6 @@ OUTPUT_PATTERNS: dict[str, list[str]] = {
     ],
     "creature_dies": [
         r"sacrifice\s+(a|another|one\s+or\s+more|two|\d+|x|a\s+nontoken)\s+creature",
-        r"destroy\s+target\s+creature",
         r"each\s+player\s+sacrifices\s+a\s+creature",
         r"each\s+opponent\s+sacrifices\s+a\s+creature"
     ],
@@ -295,6 +294,60 @@ MECHANICAL_TAG_PATTERNS: dict[str, list[str]] = {
         r"creatures\s+you\s+control\s+get\s+\+x/\+x",
         r"draw\s+a\s+card\s+for\s+each\s+creature\s+you\s+control",
     ],
+    "payoff_on_opponent_draw": [
+        r"whenever\s+(?:an\s+opponent|a\s+player)\s+draws\s+a\s+card",
+        r"each\s+player\s+discards\s+(?:all\s+the\s+cards\s+in\s+)?their\s+hand.*?draws",
+        r"each\s+player\s+discards\s+their\s+hand",
+        r"whenever\s+you\s+draw\s+a\s+card[^\n]*(?:loses?\s+\d+\s+life|deals?\s+\d+\s+damage|create\s+a[^\n]*token)",
+    ],
+    "payoff_on_defender": [
+        r"assigns?\s+combat\s+damage\s+equal\s+to\s+(?:its|their)\s+toughness",
+        r"toughness\s+rather\s+than\s+(?:its|their)\s+power",
+        r"can\s+attack\s+as\s+though\s+(?:they|it)\s+didn'?t\s+have\s+defender",
+        r"creatures?\s+you\s+control\s+with\s+defender",
+        r"each\s+creature\s+you\s+control\s+with\s+defender",
+    ],
+    "payoff_on_landfall": [
+        r"\blandfall\b",
+        r"whenever\s+a\s+land(?:\s+you\s+control)?\s+enters",
+        r"you\s+may\s+play\s+an\s+additional\s+land",
+        r"you\s+may\s+play\s+lands\s+from\s+your\s+graveyard",
+    ],
+    "payoff_on_bounce_recast": [
+        r"when(?:ever)?\s+[^\n]*enters[^\n]*return\s+(?:a|another|target)\s+creature\s+you\s+control\s+to\s+its\s+owner'?s\s+hand",
+        r"whenever\s+you\s+cast\s+a\s+creature\s+spell[^\n]*draw\s+a\s+card",
+    ],
+    "payoff_on_evasive_combat": [
+        r"\bninjutsu\b",
+        r"whenever\s+a\s+ninja\b",
+        r"whenever\s+(?:a|one\s+or\s+more)\s+creatures?\s+you\s+control\s+deals?\s+combat\s+damage\s+to\s+a\s+player[^\n]*draw",
+    ],
+    "payoff_on_attack_trigger": [
+        r"whenever\s+(?:one\s+or\s+more|a|an)\s+(?:other\s+)?(?:creatures?|attacking)[^\n]*attacks?",
+        r"attacking\s+creatures\s+you\s+control\s+(?:have|gain|get)",
+        r"if\s+a\s+source\s+you\s+control\s+would\s+deal\s+damage[^\n]*double",
+        r"attacks[^\n]*create[^\n]*tapped\s+and\s+attacking",
+    ],
+    "payoff_on_enchantress": [
+        r"whenever\s+you\s+cast\s+an\s+enchantment",
+        r"\bconstellation\b",
+        r"whenever\s+an\s+enchantment\s+(?:you\s+control\s+)?enters",
+        r"enchantment\s+spells\s+you\s+cast\s+cost\s+\{\d+\}\s+less",
+    ],
+    "payoff_on_blink_etb": [
+        r"exile\s+(?:target|up\s+to|another)[^\n]*return\s+(?:it|that\s+card|them)\s+to\s+the\s+battlefield",
+        r"if\s+(?:a\s+permanent|an\s+artifact\s+or\s+creature)\s+entering[^\n]*triggers\s+an\s+additional\s+time",
+        r"copy\s+target\s+triggered\s+ability",
+    ],
+    "payoff_on_exile_cast": [
+        r"whenever\s+you\s+(?:cast\s+a\s+spell|play\s+a\s+card)\s+from\s+exile",
+        r"whenever\s+an\s+artifact[^\n]*(?:is\s+put\s+into\s+a\s+graveyard|enters|leaves)",
+        r"whenever\s+a\s+token[^\n]*leaves",
+    ],
+    "payoff_on_gy_permanent": [
+        r"sacrifice\s+(?:~|this\s+\w+|it)\s*:",
+        r"when\s+[^\n]*enters,\s*each\s+player\s+sacrifices",
+    ],
 }
 
 
@@ -322,12 +375,42 @@ def is_spell_redirect_search_commander(cmd_vec: CardVector) -> bool:
     )
 
 
+def has_counter_plan(cmd_text: str) -> bool:
+    """Return True when counters are the commander's actual plan rather than an incidental self-reward."""
+    o = (cmd_text or "").lower()
+    if "proliferate" in o:
+        return True
+    if re.search(r"\b(?:bolster|support|evolve|adapt|modular|graft|outlast|backup|mentor|training)\b", o):
+        return True
+    if "+1/+1 counter" not in o:
+        return False
+    # Counter scaling, removal, enters-with, or cross-creature placement (clause/line-scoped to avoid Yahenni/Grimgrin false positives)
+    if any(p in o for p in (
+        "number of +1/+1 counters",
+        "for each +1/+1 counter",
+        "with a +1/+1 counter",
+    )):
+        return True
+    if re.search(r"(?:put|distribute)\b[^.\n]*\+1/\+1\s+counters?[^.\n]*\bon\s+(?:target\s+creature|another\s+creature|each\s+(?:other\s+)?creature|up\s+to\b|all\s+creatures)", o):
+        return True
+    if re.search(r"distribute\b[^.\n]*\+1/\+1\s+counters?", o):
+        return True
+    if re.search(r"\bremove\b[^.\n]*\+1/\+1\s+counters?", o):
+        return True
+    if re.search(r"\+1/\+1\s+counters?\s+(?:is|are)\s+put", o):
+        return True
+    if re.search(r"\benters\s+(?:the\s+battlefield\s+)?with\b[^.\n]*\+1/\+1\s+counters?", o):
+        return True
+    return False
+
+
 def compile_card_vector(card: dict[str, Any]) -> CardVector:
     """Scan card oracle text and metadata to construct state transition input/output vectors and payoff tags."""
     name = str(card.get("name") or "")
     type_line = str(card.get("type_line") or "").lower()
     cmc = float(card.get("cmc") or 0.0)
     oracle = str(card.get("oracle_text") or "").lower()
+    keywords = {str(k).lower() for k in (card.get("keywords") or [])}
 
     is_permanent = any(t in type_line for t in ["creature", "artifact", "enchantment", "planeswalker", "battle", "land"])
 
@@ -340,6 +423,9 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
     tags: set[str] = set()
 
     for domain, patterns in INPUT_PATTERNS.items():
+        if domain == "creature_etb" and re.search(r"whenever\s+a\s+creature\s+(?:you\s+control\s+)?with\s+defender\s+enters", oracle, re.IGNORECASE):
+            # Prevent Arcades-style defender triggers from looping with generic ETB titans
+            continue
         weight = 0.0
         for pattern in patterns:
             if re.search(pattern, oracle, re.IGNORECASE):
@@ -357,10 +443,8 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
 
     # Compile directional mechanical payoff tags
     for tag, patterns in MECHANICAL_TAG_PATTERNS.items():
-        if tag in {"counters_own_spell", "exiles_own_spell"} and not is_permanent:
-            # One-shot instant/sorcery counterspells are NOT passive Mishra engines
-            continue
-        if tag == "payoff_on_death" and not is_permanent:
+        if tag in {"counters_own_spell", "exiles_own_spell", "payoff_on_death", "payoff_on_gy_permanent"} and not is_permanent:
+            # One-shot instants/sorceries are not passive permanent engines
             continue
         for pattern in patterns:
             if re.search(pattern, oracle, re.IGNORECASE):
@@ -370,6 +454,29 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
     # Efficient single-target graveyard reanimation (e.g., Reanimate, Animate Dead) counts for mass_reanimation
     if cmc <= 2.0 and re.search(r"return\s+target\s+creature\s+card\s+from\s+(?:a|any|your)\s+graveyard\s+to\s+the\s+battlefield", oracle, re.IGNORECASE):
         tags.add("mass_reanimation")
+
+    # Defender creature tag (for Arcades-style toughness/defender decks)
+    if "creature" in type_line and ("defender" in keywords or re.search(r"\bdefender\b", oracle)):
+        tags.add("is_defender_creature")
+
+    # Cheap evasive enabler tag (for Yuriko / ninjutsu / combat-damage-trigger decks)
+    if "creature" in type_line and cmc <= 2.0:
+        is_unblockable = "can't be blocked" in oracle
+        is_zero_cost_attacker = cmc == 0.0 and "defender" not in keywords and not re.search(r"\bdefender\b", oracle)
+        is_cheap_flier = "flying" in keywords and cmc <= 1.0
+        if is_unblockable or is_zero_cost_attacker or is_cheap_flier:
+            tags.add("evasive_enabler")
+
+    # Targeted cheap instant/sorcery spells (Feather / heroic spellslinger)
+    if ("instant" in type_line or "sorcery" in type_line) and cmc <= 2.0 and "target creature" in oracle:
+        if any(k in oracle for k in ("draw a card", "protection from", "indestructible", "double strike", "haste")):
+            tags.add("payoff_on_targeted_spell")
+    elif is_permanent and re.search(r"whenever\s+you\s+cast\s+an\s+instant\s+or\s+sorcery", oracle):
+        tags.add("payoff_on_targeted_spell")
+
+    # Graveyard recursion utility permanents (for Muldrotha-style permanent-recursion decks)
+    if is_permanent and "from your graveyard" in oracle and "return" in oracle:
+        tags.add("payoff_on_gy_permanent")
 
     # Inherent type line outputs
     if "instant" in type_line or "sorcery" in type_line:
@@ -429,22 +536,20 @@ def score_commander_payoff_alignment(
     cmd_cares_death = (
         "creature_dies" in cmd_vec.inputs
         or "creature_dies" in cmd_vec.outputs
-        or "sacrifice a creature" in cmd_o
-        or "sacrifice another creature" in cmd_o
-        or "sacrifice a spirit" in cmd_o
+        or bool(re.search(r"\b(?:dies|dying)\b", cmd_o))
+        or bool(re.search(r"\bsacrifices?\s+(?:a|another|one\s+or\s+more|an)\s+(?:nontoken\s+)?(?:creature|permanent|spirit|zombie|goblin|vampire|elf|token)\b", cmd_o))
     )
     if cmd_cares_death and "payoff_on_death" in cand_vec.tags:
         bonus += 85.0
         notes.append(f"Repeatable death/sacrifice payoff triggered by {cmd_vec.name}")
 
     # 3. Discard payoff (Waste Not, Liliana's Caress, Megrim, Containment Construct)
-    # Exclude Kozilek-style counterspell cost "discard a card with mana value"
+    # Exclude Kozilek-style counterspell cost and pure self-discard/looting/connive
     cmd_cares_discard = "discard a card with mana value" not in cmd_o and (
-        "card_discard" in cmd_vec.inputs
-        or "card_discard" in cmd_vec.outputs
-        or "more cards in hand than each opponent" in cmd_o
+        "more cards in hand than each opponent" in cmd_o
         or "one or fewer cards in hand" in cmd_o
-        or bool(re.search(r"\bdiscards?\b", cmd_o))
+        or "madness" in cmd_o
+        or bool(re.search(r"\b(?:opponent|each\s+player|that\s+player|target\s+player)\s+discards?\b", cmd_o))
     )
     if cmd_cares_discard and "payoff_on_discard" in cand_vec.tags:
         bonus += 80.0
@@ -460,16 +565,10 @@ def score_commander_payoff_alignment(
         bonus += 85.0
         notes.append(f"Hellbent/discard-outlet payoff aligned with {cmd_vec.name}")
 
-    # 5. +1/+1 counters payoff (Hardened Scales, Branching Evolution, Kami)
-    cmd_cares_counters = (
-        "+1/+1 counter" in cmd_o
-        or "proliferate" in cmd_o
-        or "counter_placed" in cmd_vec.inputs
-        or "counter_placed" in cmd_vec.outputs
-    )
-    if cmd_cares_counters and "payoff_on_counter" in cand_vec.tags:
+    # 5. +1/+1 counters / proliferate payoff (only when counters are the commander's actual plan)
+    if has_counter_plan(cmd_o) and "payoff_on_counter" in cand_vec.tags:
         bonus += 85.0
-        notes.append(f"Amplifies or scales +1/+1 counters generated by {cmd_vec.name}")
+        notes.append(f"Amplifies or scales counters generated by {cmd_vec.name}")
 
     # 6. Mass reanimation payoff (Iname as One, graveyard commanders)
     cmd_cares_gy = (
@@ -491,17 +590,123 @@ def score_commander_payoff_alignment(
         bonus += 75.0
         notes.append(f"Hand-size / card-draw payoff aligned with {cmd_vec.name}")
 
-    # 8. Lifegain payoff (The Archimandrite, Kiyomaro)
-    cmd_cares_life = "life_gain" in cmd_vec.inputs or "life_gain" in cmd_vec.outputs or "gain life" in cmd_o
+    # 8. Lifegain payoff (tightened to real lifegain-payoff commanders)
+    cmd_cares_life = (
+        "whenever you gain life" in cmd_o
+        or "for each 1 life you gained" in cmd_o
+        or "life you gained" in cmd_o
+        or "you gain x life" in cmd_o
+    )
     if cmd_cares_life and "payoff_on_lifegain" in cand_vec.tags:
         bonus += 70.0
         notes.append(f"Repeatable lifegain payoff triggered by {cmd_vec.name}")
 
-    # 9. Token payoff (Sekki, Sek'Kuar)
+    # 9. Token payoff (Sekki, Sek'Kuar, Krenko, Wilhelt, Xyris)
     cmd_cares_tokens = "token_created" in cmd_vec.outputs or ("token" in cmd_o and "create" in cmd_o)
     if cmd_cares_tokens and "payoff_on_tokens" in cand_vec.tags:
         bonus += 75.0
         notes.append(f"Token multiplier/anthem payoff scaling {cmd_vec.name}")
+
+    # 10. Draw-punish / wheels payoff (Nekusar, Queza, Xyris)
+    cmd_cares_draw_punish = (
+        bool(re.search(r"whenever\s+(?:an\s+opponent|a\s+player)\s+draws\s+a\s+card", cmd_o))
+        or "each player draws an additional card" in cmd_o
+        or bool(re.search(r"whenever\s+you\s+draw\s+a\s+card[^\n]*(?:loses?\s+\d+\s+life|deals?\s+\d+\s+damage)", cmd_o))
+    )
+    if cmd_cares_draw_punish and "payoff_on_opponent_draw" in cand_vec.tags:
+        bonus += 90.0
+        notes.append(f"Draw-punish / wheel engine amplified by {cmd_vec.name}")
+    if ("each player draws an additional card" in cmd_o or bool(re.search(r"whenever\s+an\s+opponent\s+draws\s+a\s+card", cmd_o))) and "payoff_on_discard" in cand_vec.tags:
+        bonus += 75.0
+        notes.append(f"Wheel/discard payoff weaponizing forced draws for {cmd_vec.name}")
+
+    # 11. Defender / toughness-matters payoff (Arcades)
+    cmd_cares_defender = (
+        bool(re.search(r"\bwith\s+defender\b", cmd_o))
+        or bool(re.search(r"toughness\s+rather\s+than\s+(?:its|their)\s+power", cmd_o))
+    )
+    if cmd_cares_defender:
+        if "payoff_on_defender" in cand_vec.tags:
+            bonus += 95.0
+            notes.append(f"Toughness-as-power / defender engine mirroring {cmd_vec.name}")
+        if "is_defender_creature" in cand_vec.tags:
+            bonus += 75.0
+            notes.append(f"Defender body triggering {cmd_vec.name}")
+
+    # 12. Landfall payoff (Omnath, etc.)
+    cmd_cares_landfall = (
+        "landfall" in cmd_o
+        or bool(re.search(r"whenever\s+a\s+land(?:\s+you\s+control)?\s+enters", cmd_o))
+        or "play an additional land" in cmd_o
+    )
+    if cmd_cares_landfall and "payoff_on_landfall" in cand_vec.tags:
+        bonus += 90.0
+        notes.append(f"Landfall enabler/payoff scaling {cmd_vec.name}")
+
+    # 13. Bounce / recast & creature-cast draw payoff (Chulane)
+    cmd_cares_bounce_recast = (
+        "whenever you cast a creature spell" in cmd_o
+        or bool(re.search(r"return\s+(?:target|a|another)\s+creature\s+you\s+control\s+to\s+its\s+owner'?s\s+hand", cmd_o))
+    )
+    if cmd_cares_bounce_recast and "payoff_on_bounce_recast" in cand_vec.tags:
+        bonus += 90.0
+        notes.append(f"Self-bounce / creature-cast draw engine looping with {cmd_vec.name}")
+
+    # 14. Evasive / ninjutsu payoff (Yuriko)
+    cmd_cares_evasive = "ninjutsu" in cmd_o or "unblocked attacker" in cmd_o
+    if cmd_cares_evasive:
+        if "payoff_on_evasive_combat" in cand_vec.tags:
+            bonus += 90.0
+            notes.append(f"Ninjutsu / combat-damage payoff scaled by {cmd_vec.name}")
+        if "evasive_enabler" in cand_vec.tags:
+            bonus += 85.0
+            notes.append(f"Cheap evasive attacker enabling {cmd_vec.name}'s ninjutsu triggers")
+
+    # 15. Attack triggers (Winota)
+    cmd_cares_attack = (
+        bool(re.search(r"whenever\s+(?:a\s+non-human\s+creature|one\s+or\s+more\s+creatures|a\s+creature|another\s+creature)\s+you\s+control\s+attacks?", cmd_o))
+        or "if a creature attacking causes a triggered ability" in cmd_o
+    )
+    if cmd_cares_attack and "payoff_on_attack_trigger" in cand_vec.tags:
+        bonus += 85.0
+        notes.append(f"Combat/attack multiplier rewarding {cmd_vec.name}'s attack triggers")
+
+    # 16. Enchantress / constellation (Sythis)
+    cmd_cares_enchantress = (
+        "whenever you cast an enchantment" in cmd_o
+        or "constellation" in cmd_o
+        or "whenever an enchantment enters" in cmd_o
+    )
+    if cmd_cares_enchantress and "payoff_on_enchantress" in cand_vec.tags:
+        bonus += 85.0
+        notes.append(f"Enchantress cast/ETB payoff compounding {cmd_vec.name}")
+
+    # 17. Blink / ETB doubling (Brago, Yarok)
+    cmd_cares_blink = (
+        "if a permanent entering causes a triggered ability" in cmd_o
+        or bool(re.search(r"exile\s+(?:any\s+number\s+of\s+|up\s+to\s+\w+\s+|another\s+)?target\s+(?:nonland\s+)?(?:permanents?|creatures?)[^\n]*return[^\n]*battlefield", cmd_o))
+    )
+    if cmd_cares_blink and "payoff_on_blink_etb" in cand_vec.tags:
+        bonus += 85.0
+        notes.append(f"Flicker/ETB-doubling synergy amplified by {cmd_vec.name}")
+
+    # 18. Targeted heroic spellslinger (Feather)
+    cmd_cares_heroic = "whenever you cast an instant or sorcery spell that targets a creature you control" in cmd_o
+    if cmd_cares_heroic and "payoff_on_targeted_spell" in cand_vec.tags:
+        bonus += 85.0
+        notes.append(f"Repeatable targeting cantrip/protection loop with {cmd_vec.name}")
+
+    # 19. Exile-cast / treasure artifact sacrifice (Prosper)
+    cmd_cares_exile = bool(re.search(r"whenever\s+you\s+(?:play\s+a\s+card|cast\s+a\s+spell)\s+from\s+exile", cmd_o))
+    if cmd_cares_exile and "payoff_on_exile_cast" in cand_vec.tags:
+        bonus += 85.0
+        notes.append(f"Exile-cast / Treasure-exit payoff fueled by {cmd_vec.name}")
+
+    # 20. Permanent graveyard recursion (Muldrotha)
+    cmd_cares_gy_perm = bool(re.search(r"cast\s+(?:a\s+permanent\s+spell|creature\s+spells)[^\n]*from\s+your\s+graveyard", cmd_o))
+    if cmd_cares_gy_perm and "payoff_on_gy_permanent" in cand_vec.tags:
+        bonus += 80.0
+        notes.append(f"Self-sacrificing/recurring permanent reusable via {cmd_vec.name}")
 
     return (bonus, notes)
 

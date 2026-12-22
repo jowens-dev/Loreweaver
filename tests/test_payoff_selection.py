@@ -49,7 +49,12 @@ def _all_deck_names(deck: dict) -> set[str]:
     return names
 
 
-def _assert_legal_budget_deck(deck: dict, allowed_colors: set[str], max_price: float = 100.0) -> None:
+def _assert_legal_budget_deck(
+    deck: dict,
+    allowed_colors: set[str],
+    max_price: float = 100.0,
+    check_no_combos: bool = True,
+) -> None:
     assert deck["total_cards"] == 100, f"Expected 100 cards, got {deck['total_cards']}"
     assert sum(len(v) for v in deck["categories"].values()) == 100
     assert deck["stats"]["total_price"] < max_price, (
@@ -65,9 +70,10 @@ def _assert_legal_budget_deck(deck: dict, allowed_colors: set[str], max_price: f
                 nl = c["name"].lower()
                 assert nl not in seen_nonbasics, f"Duplicate non-basic: {c['name']}"
                 seen_nonbasics.add(nl)
-                assert nl not in deck_builder.COMPACT_COMBO_CARDS, (
-                    f"Compact combo card '{c['name']}' leaked under no_combos!"
-                )
+                if check_no_combos:
+                    assert nl not in deck_builder.COMPACT_COMBO_CARDS, (
+                        f"Compact combo card '{c['name']}' leaked under no_combos!"
+                    )
 
 
 def test_mishra_includes_possibility_storm_and_blood_funnel():
@@ -145,8 +151,8 @@ def test_key_archetype_mandatory_payoffs():
         conn.close()
 
 
-def test_bad_commander_rehab_shortlist_all_at_least_2_signature_hits():
-    """Every commander in the 15-commander Bad Commander Rehab shortlist (+ Belbe) must hit >=2 signature payoffs."""
+def test_bad_commander_rehab_shortlist_all_at_least_5_signature_hits():
+    """Every commander in the 15-commander Bad Commander Rehab shortlist (+ Belbe) must hit >=5 signature payoffs."""
     conn = db.get_connection()
     try:
         for cmd_name, sigs in REHAB_SPECS:
@@ -161,7 +167,7 @@ def test_bad_commander_rehab_shortlist_all_at_least_2_signature_hits():
             _assert_legal_budget_deck(d, allowed, max_price=100.0)
             names = _all_deck_names(d)
             hits = [s for s in sigs if s in names]
-            assert len(hits) >= 2, f"{cmd_name} only hit {len(hits)}/{len(sigs)} signature payoffs: {hits}"
+            assert len(hits) >= 5, f"{cmd_name} only hit {len(hits)}/{len(sigs)} signature payoffs: {hits}"
     finally:
         conn.close()
 
@@ -227,14 +233,41 @@ def test_cleanroom_tribunal_regressions():
         assert synergy_engine.evaluate_candidate_in_deck(pstorm, mishra, price=1.09)["raw_synergy"] >= 130.0
         assert synergy_engine.evaluate_candidate_in_deck(bfunnel, mishra, price=2.16)["raw_synergy"] >= 120.0
 
-        # 2. Negative archetype checks (no false-positive leakage)
-        assert "discard_payoff" not in deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "Kozilek, the Great Distortion"))
+        # 2. Multi-archetype return type + positive/negative archetype checks (no false-positive leakage)
+        koz_arch = deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "Kozilek, the Great Distortion"))
+        assert isinstance(koz_arch, set)
+        assert "discard_payoff" not in koz_arch
         assert "discard_payoff" not in deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "Kiyomaro, First to Stand"))
-        assert "counters_plus" not in deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "Atraxa, Praetors' Voice"))
+        assert "counters_plus" in deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "Atraxa, Praetors' Voice"))
+        korvold_arch = deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "Korvold, Fae-Cursed King"))
+        assert "death_triggers" in korvold_arch
+        assert "counters_plus" not in korvold_arch
+        assert "death_triggers" in deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "Teysa Karlov"))
+        omnath_arch = deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "Omnath, Locus of Creation"))
+        assert "landfall" in omnath_arch
+        assert "lifegain" not in omnath_arch
         assert "mass_reanimation" not in deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "Sharuum the Hegemon"))
         assert "mass_reanimation" not in deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "Tasigur, the Golden Fang"))
         assert "group_slug_bleed" not in deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "Yuriko, the Tiger's Shadow"))
         assert "group_slug_bleed" not in deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "Purphoros, God of the Forge"))
+
+        # 2b. Unseen falsifier counterexamples must not false-trigger counters_plus / discard_payoff / defender / death_triggers
+        for self_ctr in ("Yahenni, Undying Partisan", "Grimgrin, Corpse-Born", "Olivia Voldaren"):
+            c_obj = db.get_card_by_name(conn, self_ctr)
+            if c_obj:
+                assert "counters_plus" not in deck_builder.detect_commander_archetypes(c_obj), f"{self_ctr} false-triggered counters_plus"
+        for looter in ("Rielle, the Everwise", "Varina, Lich Queen"):
+            c_obj = db.get_card_by_name(conn, looter)
+            if c_obj:
+                assert "discard_payoff" not in deck_builder.detect_commander_archetypes(c_obj), f"{looter} false-triggered discard_payoff"
+        doran = db.get_card_by_name(conn, "Doran, the Siege Tower")
+        if doran:
+            assert "defender" not in deck_builder.detect_commander_archetypes(doran)
+        visara = db.get_card_by_name(conn, "Visara the Dreadful")
+        if visara:
+            assert "death_triggers" not in deck_builder.detect_commander_archetypes(visara)
+        assert not deck_builder.extract_strategy_intents("counterspell control deck")["is_counters"]
+        assert not deck_builder.extract_strategy_intents("no enchantment removal")["is_enchantress"]
 
         # 3. 4c/5c total budget caps hold across ultra_budget, budget, and moderate
         for cmd in ("Kenrith, the Returned King", "Atraxa, Praetors' Voice"):
@@ -261,5 +294,161 @@ def test_cleanroom_tribunal_regressions():
             assert prices["Waste Not"] < 8.0
         finally:
             ro.close()
+    finally:
+        conn.close()
+
+
+HOLDOUT_SPECS = [
+    ("Wilhelt, the Rotcleaver", ["Blood Artist", "Zulaport Cutthroat", "Bastion of Remembrance", "Diregraf Colossus", "Gravecrawler", "Undead Augur", "Plague Belcher", "Carrion Feeder"]),
+    ("Krenko, Mob Boss", ["Goblin Chieftain", "Goblin King", "Goblin Warchief", "Goblin Trashmaster", "Impact Tremors", "Skirk Prospector", "Shared Animosity", "Goblin Matron"]),
+    ("Korvold, Fae-Cursed King", ["Blood Artist", "Zulaport Cutthroat", "Pitiless Plunderer", "Mayhem Devil", "Bastion of Remembrance", "Syr Konrad, the Grim", "Mirkwood Bats", "Tireless Provisioner"]),
+    ("Atraxa, Praetors' Voice", ["Hardened Scales", "Branching Evolution", "Ozolith, the Shattered Spire", "Evolution Sage", "Flux Channeler", "Inexorable Tide", "Tekuthal, Inquiry Dominus", "Inspiring Call"]),
+    ("Yuriko, the Tiger's Shadow", ["Changeling Outcast", "Slither Blade", "Triton Shorestalker", "Ornithopter", "Memnite", "Ingenious Infiltrator", "Silver-Fur Master", "Moon-Circuit Hacker"]),
+    ("Muldrotha, the Gravetide", ["Spore Frog", "Sakura-Tribe Elder", "Eternal Witness", "Plaguecrafter", "Seal of Primordium", "Kaya's Ghostform", "Syr Konrad, the Grim", "Underrealm Lich"]),
+    ("Edgar Markov", ["Stromkirk Captain", "Legion Lieutenant", "Cordial Vampire", "Sanctum Seeker", "Captivating Vampire", "Champion of Dusk", "Indulgent Aristocrat", "Shared Animosity"]),
+    ("Chulane, Teller of Tales", ["Shrieking Drake", "Whitemane Lion", "Stonecloaker", "Beast Whisperer", "Soul Warden", "Kor Skyfisher", "Lotus Cobra", "Guardian Project"]),
+    ("Nekusar, the Mindrazer", ["Waste Not", "Liliana's Caress", "Megrim", "Underworld Dreams", "Spiteful Visions", "Fate Unraveler", "Windfall", "Whispering Madness"]),
+    ("Teysa Karlov", ["Blood Artist", "Zulaport Cutthroat", "Bastion of Remembrance", "Cruel Celebrant", "Elas il-Kor, Sadistic Pilgrim", "Pitiless Plunderer", "Midnight Reaper", "Grim Haruspex"]),
+    ("Anje Falkenrath", ["Waste Not", "Liliana's Caress", "Megrim", "Glint-Horn Buccaneer", "Archfiend of Ifnir", "Containment Construct", "Bone Miser", "Fiery Temper"]),
+    ("Xyris, the Writhing Storm", ["Impact Tremors", "Witty Roastmaster", "Windfall", "Wheel of Misfortune", "Shared Animosity", "Beastmaster Ascension", "Psychosis Crawler", "Molten Gatekeeper"]),
+    ("Prosper, Tome-Bound", ["Marionette Master", "Marionette Apprentice", "Reckless Fireweaver", "Mayhem Devil", "Nadier's Nightblade", "Mirkwood Bats", "Xorn", "Wild-Magic Sorcerer"]),
+    ("Winota, Joiner of Forces", ["Blade Historian", "Angrath's Marauders", "General Ferrous Rokiric", "Loyal Apprentice", "Goblin Rabblemaster", "Legion Warboss", "Ornithopter", "Gingerbrute"]),
+    ("Feather, the Redeemed", ["Defiant Strike", "Expedite", "Crimson Wisps", "Shelter", "Gods Willing", "Young Pyromancer", "Guttersnipe", "Zada, Hedron Grinder"]),
+    ("Yarok, the Desecrated", ["Panharmonicon", "Mulldrifter", "Coiling Oracle", "Risen Reef", "Wood Elves", "Springbloom Druid", "Eternal Witness", "Ravenous Chupacabra"]),
+    ("Gishath, Sun's Avatar", ["Regisaur Alpha", "Kinjalli's Caller", "Drover of the Mighty", "Marauding Raptor", "Forerunner of the Empire", "Otepec Huntmaster", "Etali, Primal Storm", "Quartzwood Crasher"]),
+    ("Lathril, Blade of the Elves", ["Elvish Archdruid", "Priest of Titania", "Imperious Perfect", "Marwyn, the Nurturer", "Timberwatch Elf", "Ezuri, Renegade Leader", "Shaman of the Pack", "Elvish Warmaster"]),
+    ("Arcades, the Strategist", ["Assault Formation", "High Alert", "Rolling Stones", "Axebane Guardian", "Overgrown Battlement", "Wall of Omens", "Wall of Blossoms", "Tetsuko Umezawa, Fugitive"]),
+    ("Sythis, Harvest's Hand", ["Enchantress's Presence", "Satyr Enchanter", "Mesa Enchantress", "Setessan Champion", "Eidolon of Blossoms", "Sanctum Weaver", "Destiny Spinner", "Sigil of the Empty Throne"]),
+    ("Omnath, Locus of Creation", ["Azusa, Lost but Seeking", "Oracle of Mul Daya", "Ramunap Excavator", "Aesi, Tyrant of Gyre Strait", "Tatyova, Benthic Druid", "Scute Swarm", "Lotus Cobra", "Felidar Retreat"]),
+    ("Purphoros, God of the Forge", ["Impact Tremors", "Witty Roastmaster", "Krenko, Mob Boss", "Siege-Gang Commander", "Beetleback Chief", "Pia and Kiran Nalaar", "Torbran, Thane of Red Fell", "Dragon Fodder"]),
+    ("Brago, King Eternal", ["Strionic Resonator", "Soulherder", "Teleportation Circle", "Ephemerate", "Cloudshift", "Mulldrifter", "Cloudblazer", "Archaeomancer"]),
+    ("Queza, Augur of Agonies", ["Psychosis Crawler", "Peer into the Abyss", "Windfall", "Ominous Seas", "Drogskol Reaver", "Well of Lost Dreams", "Wizard Class", "Notion Thief"]),
+]
+
+
+def _all_deck_cards(deck: dict) -> list[dict]:
+    return [c for cards in deck["categories"].values() for c in cards]
+
+
+def test_holdout_24_commander_gate_and_explicit_requirements():
+    """Verify all 24 holdout commanders pass >=2 signature hits (0 zeros), 100/100 legal <$100, and every named requirement."""
+    conn = db.get_connection()
+    try:
+        built: dict[str, dict] = {}
+        for cmd_name, sigs in HOLDOUT_SPECS:
+            d = deck_builder.build_deck(
+                conn=conn,
+                commander_name=cmd_name,
+                bracket=3,
+                budget="budget",
+                house_rules=["no_combos"],
+            )
+            allowed = set(d["commander"]["color_identity"])
+            _assert_legal_budget_deck(d, allowed, max_price=100.0)
+            names = _all_deck_names(d)
+            hits = [s for s in sigs if s in names]
+            assert len(hits) >= 2, f"Holdout {cmd_name} only hit {len(hits)}/{len(sigs)} signature payoffs: {hits}"
+            built[cmd_name] = d
+
+        def _names(cmd: str) -> set[str]:
+            return _all_deck_names(built[cmd])
+
+        # Teysa Karlov: Blood Artist AND (Zulaport Cutthroat OR Bastion of Remembrance)
+        teysa = _names("Teysa Karlov")
+        assert "Blood Artist" in teysa and ({"Zulaport Cutthroat", "Bastion of Remembrance"} & teysa), f"Teysa failed: {teysa}"
+
+        # Korvold: >= 2 aristocrats payoffs
+        korv = _names("Korvold, Fae-Cursed King")
+        assert len({"Blood Artist", "Zulaport Cutthroat", "Pitiless Plunderer", "Mayhem Devil"} & korv) >= 2, f"Korvold failed: {korv}"
+
+        # Atraxa: Hardened Scales AND (Branching Evolution OR Ozolith, the Shattered Spire)
+        atraxa = _names("Atraxa, Praetors' Voice")
+        assert "Hardened Scales" in atraxa and ({"Branching Evolution", "Ozolith, the Shattered Spire"} & atraxa), f"Atraxa failed: {atraxa}"
+
+        # Nekusar: >= 2 draw-punish/wheel payoffs
+        nek = _names("Nekusar, the Mindrazer")
+        assert len({"Waste Not", "Liliana's Caress", "Megrim", "Underworld Dreams", "Spiteful Visions", "Fate Unraveler"} & nek) >= 2, f"Nekusar failed: {nek}"
+
+        # Queza: Psychosis Crawler or >= 1 draw-punish payoff
+        queza = _names("Queza, Augur of Agonies")
+        assert "Psychosis Crawler" in queza or ({"Underworld Dreams", "Fate Unraveler", "Windfall", "Peer into the Abyss"} & queza), f"Queza failed: {queza}"
+
+        # Arcades: (Assault Formation OR High Alert) AND >= 8 defender creatures
+        arc = built["Arcades, the Strategist"]
+        arc_names = _names("Arcades, the Strategist")
+        assert {"Assault Formation", "High Alert"} & arc_names, f"Arcades missed toughness enabler"
+        defender_count = sum(
+            1 for c in _all_deck_cards(arc)
+            if "creature" in (c.get("type_line") or "").lower()
+            and ("defender" in [k.lower() for k in (c.get("keywords") or [])] or "defender" in (c.get("oracle_text") or "").lower())
+        )
+        assert defender_count >= 8, f"Arcades only has {defender_count} defender creatures (expected >= 8)"
+
+        # Edgar Markov: >= 2 vampire lords/payoffs
+        edgar = _names("Edgar Markov")
+        assert len({"Stromkirk Captain", "Legion Lieutenant", "Cordial Vampire", "Sanctum Seeker", "Captivating Vampire", "Champion of Dusk"} & edgar) >= 2, f"Edgar failed"
+
+        # Gishath: >= 2 dinosaur payoffs AND dinosaur density >= 15
+        gish = built["Gishath, Sun's Avatar"]
+        gish_names = _names("Gishath, Sun's Avatar")
+        assert len({"Regisaur Alpha", "Kinjalli's Caller", "Drover of the Mighty", "Marauding Raptor", "Forerunner of the Empire"} & gish_names) >= 2, f"Gishath failed"
+        dino_count = sum(
+            1 for c in _all_deck_cards(gish)
+            if "creature" in (c.get("type_line") or "").lower()
+            and "dinosaur" in [s.lower() for s in (c.get("subtypes") or [])]
+        )
+        assert dino_count >= 15, f"Gishath only has {dino_count} Dinosaurs (expected >= 15)"
+
+        # Omnath, Locus of Creation: >= 2 landfall staples
+        omn = _names("Omnath, Locus of Creation")
+        assert len({"Azusa, Lost but Seeking", "Oracle of Mul Daya", "Ramunap Excavator", "Aesi, Tyrant of Gyre Strait", "Tatyova, Benthic Druid", "Scute Swarm"} & omn) >= 2, f"Omnath failed"
+
+        # Chulane: >= 1 bounce enabler AND (Beast Whisperer OR Soul Warden)
+        chul = _names("Chulane, Teller of Tales")
+        assert ({"Shrieking Drake", "Whitemane Lion", "Stonecloaker"} & chul) and ({"Beast Whisperer", "Soul Warden"} & chul), f"Chulane failed"
+
+        # Yuriko: >= 3 cheap evasive enablers
+        yur = _names("Yuriko, the Tiger's Shadow")
+        assert len({"Changeling Outcast", "Slither Blade", "Triton Shorestalker", "Ornithopter", "Memnite"} & yur) >= 3, f"Yuriko failed"
+
+        # Winota: Blade Historian OR Angrath's Marauders OR General Ferrous Rokiric
+        win = _names("Winota, Joiner of Forces")
+        assert {"Blade Historian", "Angrath's Marauders", "General Ferrous Rokiric"} & win, f"Winota failed"
+    finally:
+        conn.close()
+
+
+def test_mishra_perturbations_adapt_cleanly():
+    """Verify Mishra adapts cleanly across budget tiers, brackets, no_stax, and custom bans."""
+    conn = db.get_connection()
+    try:
+        for budget, bracket, house_rules, custom_bans, cap in [
+            ("ultra_budget", 3, ["no_combos"], [], 50.0),
+            ("moderate", 3, ["no_combos"], [], 250.0),
+            ("budget", 2, [], [], 100.0),
+            ("budget", 4, [], [], 100.0),
+            ("budget", 3, ["no_combos", "no_stax"], [], 100.0),
+            ("budget", 3, ["no_combos"], ["Possibility Storm"], 100.0),
+        ]:
+            d = deck_builder.build_deck(
+                conn=conn,
+                commander_name="Mishra, Artificer Prodigy",
+                bracket=bracket,
+                budget=budget,
+                house_rules=house_rules,
+                custom_bans=custom_bans,
+            )
+            _assert_legal_budget_deck(
+                d,
+                {"U", "B", "R"},
+                max_price=cap,
+                check_no_combos=("no_combos" in house_rules or bracket <= 2),
+            )
+            names = _all_deck_names(d)
+            if "no_stax" in house_rules or "Possibility Storm" in custom_bans:
+                assert "Possibility Storm" not in names
+            else:
+                assert "Possibility Storm" in names
+            assert "Blood Funnel" in names
     finally:
         conn.close()
