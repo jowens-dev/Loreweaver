@@ -29,7 +29,7 @@ function parseDeckQuantities(text) {
   return { counts, total };
 }
 
-describe('CreatorLinkHub & VIDEO_DECKS Ep. 001 Mishra spotlight', () => {
+describe('CreatorLinkHub & VIDEO_DECKS Ep. 002 Akuta spotlight', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.spyOn(window, 'open').mockImplementation(() => null);
@@ -41,19 +41,51 @@ describe('CreatorLinkHub & VIDEO_DECKS Ep. 001 Mishra spotlight', () => {
     vi.unstubAllGlobals();
   });
 
-  it('places Ep. 001 Mishra at VIDEO_DECKS[0] with verified 100-card exports and no nonbos', () => {
-    expect(VIDEO_DECKS.length).toBeGreaterThanOrEqual(6);
+  it('places Ep. 002 Akuta at VIDEO_DECKS[0] with verified 100-card exports, corrected Oracle copy, and preserved backlog', () => {
+    expect(VIDEO_DECKS.length).toBeGreaterThanOrEqual(7);
     const featured = VIDEO_DECKS[0];
 
-    expect(featured.id).toBe('bad-commander-rehab-ep001-mishra');
-    expect(featured.commander).toBe('Mishra, Artificer Prodigy');
-    expect(featured.edhrecRank).toBe('#22,722');
+    expect(featured.id).toBe('bad-commander-rehab-ep002-akuta');
+    expect(featured.commander).toBe('Akuta, Born of Ash');
+    expect(featured.edhrecRank).toBe('#23,658');
+    expect(featured.bracket).toBe(2);
     expect(featured.totalCards).toBe(100);
-    expect(featured.params.house_rules).toEqual(['no_combos']);
-    expect(featured.budgetLabel).toMatch(/^\$\d+\.\d{2} \(<\$100 Budget\)$/);
-
+    expect(featured.params).toEqual({
+      commander: 'Akuta, Born of Ash',
+      bracket: 2,
+      budget: 'ultra_budget',
+      win_con: 'combat',
+      house_rules: ['no_combos']
+    });
+    expect(featured.budgetLabel).toMatch(/^\$28\.44\b/);
     const priceMatch = featured.budgetLabel.match(/^\$(\d+\.\d{2})/);
-    expect(Number(priceMatch[1])).toBeLessThan(100);
+    expect(Number(priceMatch[1])).toBeLessThan(50);
+    expect(featured.manapoolButtonLabel).toContain('$21.83');
+    expect(featured.manapoolButtonLabel.toLowerCase()).toContain('before shipping/tax');
+
+    const expectedDesc =
+      "Akuta, Born of Ash — Bad Commander Rehab Ep. 002 • Bracket 2. She only returns if your hand is fuller than every opponent's — so the deck drains their hands with discard while keeping yours full: Megrim, Raiders' Wake, Fell Specter, Sangromancer, Ivory Tower, Empyrial Plate, Psychosis Crawler. Prices in the video are market prices at time of recording ($28.44); on Mana Pool (affiliate link) this list currently baskets below market at $21.83 before shipping/tax — affiliate proceeds go to keeping the app free, at zero extra cost to you.";
+    expect(featured.desc).toBe(expectedDesc);
+    expect(featured.desc.toLowerCase()).not.toContain('llm wrapper');
+    expect(featured.desc.toLowerCase()).not.toContain('emptiest');
+    expect(featured.desc).not.toContain('%');
+
+    const requiredPayoffs = [
+      'Megrim',
+      "Raiders' Wake",
+      'Fell Specter',
+      'Sangromancer',
+      'Faith of the Devoted',
+      'Ivory Tower',
+      'Empyrial Plate',
+      'Psychosis Crawler'
+    ];
+    const requiredWinCons = [
+      'Clackbridge Troll',
+      'Gorgon Recluse',
+      'Archfiend of Ifnir',
+      'Voldaren Pariah // Abolisher of Bloodlines'
+    ];
 
     const exportKeys = ['manapoolExport', 'moxfieldExport', 'archidektExport', 'decklistText'];
     const parsedMaps = exportKeys.map((key) => {
@@ -61,8 +93,12 @@ describe('CreatorLinkHub & VIDEO_DECKS Ep. 001 Mishra spotlight', () => {
       expect(typeof text).toBe('string');
       const parsed = parseDeckQuantities(text);
       expect(parsed.total).toBe(100);
-      expect(parsed.counts.get('Possibility Storm')).toBe(1);
-      expect(parsed.counts.get('Blood Funnel')).toBe(1);
+      for (const card of requiredPayoffs) {
+        expect(parsed.counts.get(card)).toBe(1);
+      }
+      for (const card of requiredWinCons) {
+        expect(parsed.counts.get(card)).toBe(1);
+      }
       return parsed.counts;
     });
 
@@ -72,26 +108,9 @@ describe('CreatorLinkHub & VIDEO_DECKS Ep. 001 Mishra spotlight', () => {
       expect([...m.entries()].sort()).toEqual(baseEntries);
     }
 
-    const forbidden = [
-      "Oketra's Monument",
-      'Vexing Bauble',
-      'Cephalid Shrine',
-      "Vanquisher's Banner",
-      'Rise of the Dark Realms',
-      'Frost Titan',
-      'Amulet of Safekeeping',
-      'Shared Animosity',
-      'Murder'
-    ];
-    for (const badCard of forbidden) {
-      for (const m of parsedMaps) {
-        expect(m.has(badCard)).toBe(false);
-      }
-    }
-    expect(featured.desc.toLowerCase()).not.toContain('llm wrapper');
-
-    // All 5 existing backlog decks remain preserved
+    // Ep. 001 Mishra and all 5 existing backlog decks remain preserved
     for (const existingId of [
+      'bad-commander-rehab-ep001-mishra',
       'belbe-budget',
       'esika-bridge',
       'zada-storm',
@@ -102,19 +121,36 @@ describe('CreatorLinkHub & VIDEO_DECKS Ep. 001 Mishra spotlight', () => {
     }
   });
 
-  it('renders Ep. 001 Mishra spotlight, exports, full 100-card disclosure, social links, and passes house_rules', async () => {
+  it('renders Ep. 002 Akuta spotlight, exports, full 100-card disclosure, affiliate wording without percentages, and passes house_rules', async () => {
     const onOpenDeck = vi.fn();
     const onGoToBuilder = vi.fn();
 
-    render(<CreatorLinkHub onOpenDeck={onOpenDeck} onGoToBuilder={onGoToBuilder} />);
+    const { container } = render(<CreatorLinkHub onOpenDeck={onOpenDeck} onGoToBuilder={onGoToBuilder} />);
 
     expect(screen.getByText("Today's Video Deck")).toBeTruthy();
-    expect(screen.getByText('Bad Commander Rehab • Ep. 001')).toBeTruthy();
-    expect(screen.getAllByText('Mishra, Artificer Prodigy').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText('EDHREC #22,722')).toBeTruthy();
-    expect(screen.getByText('Bracket 3 • No Infinite Combos')).toBeTruthy();
-    expect(screen.getByText(/5% affiliate, zero extra cost/i)).toBeTruthy();
-    expect(screen.getByText(/Buy on Mana Pool — \$85\.19/i)).toBeTruthy();
+    expect(screen.getByText('Bad Commander Rehab • Ep. 002')).toBeTruthy();
+    expect(screen.getAllByText('Akuta, Born of Ash').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('EDHREC #23,658')).toBeTruthy();
+    expect(screen.getByText('Bracket 2 • No Infinite Combos')).toBeTruthy();
+    expect(screen.getAllByText(/\$28\.44 Market \(<\$50 Ultra Budget\)/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Buy on Mana Pool — \$21\.83 on Mana Pool \(before shipping\/tax\)/i)).toBeTruthy();
+    expect(screen.getAllByText(/affiliate proceeds go to keeping the app free, at zero extra cost to you/i).length).toBeGreaterThanOrEqual(1);
+
+    // Zero hardcoded "5%" or affiliate percentage claims anywhere in rendered DOM
+    expect(container.innerHTML).not.toContain('5%');
+    expect(container.innerHTML).not.toMatch(/\b\d+%\s*(affiliate|supports|commission|off|savings?)/i);
+
+    // Mana Pool buy button opens preloaded affiliate checkout URL
+    const buyBtn = screen.getByRole('button', { name: /Buy on Mana Pool — \$21\.83/i });
+    fireEvent.click(buyBtn);
+    await waitFor(() => {
+      expect(safeCopyToClipboard).toHaveBeenCalledWith(VIDEO_DECKS[0].manapoolExport);
+      expect(window.open).toHaveBeenCalledWith(
+        expect.stringMatching(/^https:\/\/manapool\.com\/add-deck\?ref=loreweaver&deck=/),
+        '_blank',
+        'noopener,noreferrer'
+      );
+    });
 
     // YouTube & Instagram chips with safe external attributes
     const ytLink = screen.getByRole('link', { name: '@LoreweaverMTG' });
@@ -155,28 +191,31 @@ describe('CreatorLinkHub & VIDEO_DECKS Ep. 001 Mishra spotlight', () => {
 
     const fullListEl = document.getElementById('featured-deck-full-list');
     expect(fullListEl).toBeTruthy();
-    expect(fullListEl.textContent).toContain('Possibility Storm');
-    expect(fullListEl.textContent).toContain('Blood Funnel');
+    for (const card of ['Megrim', "Raiders' Wake", 'Ivory Tower', 'Empyrial Plate', 'Psychosis Crawler']) {
+      expect(fullListEl.textContent).toContain(card);
+    }
 
     fireEvent.click(screen.getByRole('button', { name: /Hide Full 100-Card List/i }));
     expect(document.getElementById('featured-deck-full-list')).toBeNull();
 
-    // Open in builder passes house_rules: ['no_combos']
+    // Open in builder passes Akuta params with house_rules: ['no_combos']
     const openBtn = screen.getByRole('button', { name: /View & Goldfish 100 Cards on Loreweaver/i });
     fireEvent.click(openBtn);
     expect(onOpenDeck).toHaveBeenCalledWith(
       expect.objectContaining({
-        commander: 'Mishra, Artificer Prodigy',
-        budget: 'budget',
-        bracket: 3,
+        commander: 'Akuta, Born of Ash',
+        budget: 'ultra_budget',
+        bracket: 2,
+        win_con: 'combat',
         house_rules: ['no_combos']
       })
     );
 
-    // Budget (<$100) filter pill keeps Mishra/Belbe/Zada and hides Moderate Budget decks
+    // Budget (<$100) filter pill keeps Akuta/Mishra/Belbe/Zada and hides Moderate Budget decks
     fireEvent.click(screen.getByRole('button', { name: 'Budget (<$100)' }));
-    expect(screen.getByText('3 Decks')).toBeTruthy();
-    expect(screen.getAllByText('Mishra, Artificer Prodigy').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('4 Decks')).toBeTruthy();
+    expect(screen.getAllByText('Akuta, Born of Ash').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('Mishra, Artificer Prodigy').length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText('Esika, God of the Tree')).toBeNull();
     expect(screen.queryByText('Talion, the Kindly Lord')).toBeNull();
   });

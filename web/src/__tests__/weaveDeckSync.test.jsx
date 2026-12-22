@@ -297,7 +297,7 @@ describe('Weave Deck cross-tab sync & export regeneration', () => {
     const modal = modalHeader.closest('div').parentElement.parentElement.parentElement;
 
     const formatLabels = [
-      /^Mana Pool\s*5% Affiliate$/i,
+      /^Mana Pool\s*Affiliate Link$/i,
       /^Moxfield\s*Popular$/i,
       /^TCGplayer\s*Affiliate Commerce$/i,
       /^Archidekt\s*Categorized$/i,

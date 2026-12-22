@@ -215,7 +215,7 @@ export default function SupportModal({ isOpen, onClose }) {
           }}>
             <ShoppingCart size={18} style={{ color: '#38bdf8', flexShrink: 0, marginTop: '2px' }} />
             <div>
-              <strong style={{ color: '#ffffff' }}>Free Way to Support:</strong> You can also support us for free by using the &apos;Buy on Mana Pool&apos; button when ordering cards! We receive a 5% affiliate commission at no extra cost to you.
+              <strong style={{ color: '#ffffff' }}>Free Way to Support:</strong> You can also support us for free by using the &apos;Buy on Mana Pool&apos; button when ordering cards! Affiliate proceeds go to keeping the app free, at zero extra cost to you.
             </div>
           </div>
         </div>

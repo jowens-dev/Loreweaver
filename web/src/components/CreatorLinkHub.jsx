@@ -467,7 +467,7 @@ export default function CreatorLinkHub({ onOpenDeck, onGoToBuilder }) {
             ) : (
               <>
                 <ShoppingCart size={16} />
-                <span>⚡ Buy on Mana Pool — {featuredDeck.budgetLabel}</span>
+                <span>⚡ Buy on Mana Pool — {featuredDeck.manapoolButtonLabel || featuredDeck.budgetLabel}</span>
               </>
             )}
           </button>
@@ -478,7 +478,7 @@ export default function CreatorLinkHub({ onOpenDeck, onGoToBuilder }) {
             color: '#94a3b8',
             marginTop: '-4px'
           }}>
-            Supports the free app via 5% affiliate, zero extra cost
+            Affiliate link — proceeds go to keeping the app free, at zero extra cost to you
           </div>
 
           {/* Export Buttons Row: Moxfield & Archidekt */}
@@ -803,7 +803,7 @@ export default function CreatorLinkHub({ onOpenDeck, onGoToBuilder }) {
                     alignItems: 'center',
                     gap: '4px'
                   }}
-                  title="Buy 100 cards on Mana Pool (5% affiliate support)"
+                  title="Buy 100 cards on Mana Pool (affiliate link — proceeds go to keeping the app free, at zero extra cost)"
                 >
                   <ShoppingCart size={13} />
                   <span>Buy</span>
@@ -843,7 +843,7 @@ export default function CreatorLinkHub({ onOpenDeck, onGoToBuilder }) {
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0, flex: 1 }}>
             <ShoppingCart size={18} style={{ flexShrink: 0 }} />
-            <span style={{ wordBreak: 'break-word' }}>⚡ Shop Singles & Sealed on Mana Pool (5% Supports Us)</span>
+            <span style={{ wordBreak: 'break-word' }}>⚡ Shop Singles & Sealed on Mana Pool (Affiliate Link)</span>
           </div>
           <ExternalLink size={16} style={{ flexShrink: 0, marginLeft: '8px' }} />
         </a>

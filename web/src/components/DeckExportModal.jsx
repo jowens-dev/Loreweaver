@@ -24,7 +24,7 @@ const EXPORT_FORMATS = [
     ext: '.txt',
     mime: 'text/plain;charset=utf-8',
     icon: ShoppingCart,
-    badge: '5% Affiliate',
+    badge: 'Affiliate Link',
     desc: 'The independent, player-friendly card marketplace. Paste directly into Mana Pool Mass Entry with Cart Optimizer.'
   },
   {
@@ -462,7 +462,7 @@ export default function DeckExportModal({ isOpen, onClose, deck, initialFormat =
             }}>
               <span style={{ fontSize: '1.1rem', lineHeight: '1' }}>⚡</span>
               <div>
-                <strong>Support Loreweaver with Mana Pool!</strong> Copy this list and open Mana Pool Mass Entry to use their Cart Optimizer and independent seller marketplace. <strong>Loreweaver earns a 5% affiliate commission</strong> at zero extra cost to you.
+                <strong>Support Loreweaver with Mana Pool!</strong> Copy this list and open Mana Pool Mass Entry to use their Cart Optimizer and independent seller marketplace. <strong>Affiliate proceeds go to keeping the app free</strong>, at zero extra cost to you.
               </div>
             </div>
           )}

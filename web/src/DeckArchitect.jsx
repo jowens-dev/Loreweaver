@@ -1204,7 +1204,7 @@ export default function DeckArchitect({
                     transition: 'all 0.2s cubic-bezier(0.4, 0, 0.2, 1)',
                     transform: buyingManaPool ? 'scale(1.01)' : 'scale(1)'
                   }}
-                  title="Copy 100-card decklist and open Mana Pool Mass Entry (5% affiliate support)"
+                  title="Copy 100-card decklist and open Mana Pool Mass Entry (affiliate link — proceeds go to keeping the app free, at zero extra cost)"
                 >
                   {buyingManaPool ? (
                     <>
@@ -1214,7 +1214,7 @@ export default function DeckArchitect({
                   ) : (
                     <>
                       <ShoppingCart size={14} />
-                      <span>⚡ Buy on Mana Pool (5% Supports Us)</span>
+                      <span>⚡ Buy on Mana Pool (Affiliate Link)</span>
                     </>
                   )}
                 </button>

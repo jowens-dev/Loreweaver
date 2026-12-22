@@ -105,10 +105,14 @@ def test_video_decks_data_integrity():
     end = content.rindex("]") + 1
     decks = json.loads(content[start:end])
 
-    assert len(decks) >= 6, f"Expected at least 6 video decks, got {len(decks)}"
+    assert len(decks) >= 7, f"Expected at least 7 video decks, got {len(decks)}"
+    assert decks[0].get("id") == "bad-commander-rehab-ep002-akuta", (
+        f"Expected Ep. 002 Akuta featured first, got {decks[0].get('id')}"
+    )
     ids = [d.get("id") for d in decks]
     assert len(ids) == len(set(ids)), f"Duplicate video deck ids found: {ids}"
     required_ids = {
+        "bad-commander-rehab-ep002-akuta",
         "bad-commander-rehab-ep001-mishra",
         "belbe-budget",
         "esika-bridge",
@@ -166,3 +170,18 @@ def test_manapool_mass_entry_url_preloads_deck():
     padded = encoded_part + "=" * ((4 - len(encoded_part) % 4) % 4)
     decoded = base64.urlsafe_b64decode(padded).decode("utf-8")
     assert decoded == deck_text
+
+
+def test_no_affiliate_percentage_labels_in_web_ui():
+    """Verify no hardcoded '5%' affiliate percentage labels remain in web UI components or DeckArchitect."""
+    targets = list((REPO_ROOT / "web" / "src" / "components").rglob("*")) + [
+        REPO_ROOT / "web" / "src" / "DeckArchitect.jsx"
+    ]
+    offenders = []
+    for path in targets:
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        if "5%" in text:
+            offenders.append(str(path.relative_to(REPO_ROOT)))
+    assert not offenders, f"Found forbidden '5%' affiliate label in: {offenders}"
