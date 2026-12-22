@@ -158,7 +158,7 @@ OUTPUT_PATTERNS: dict[str, list[str]] = {
         r"create\s+.*food\s+token",
         r"create\s+.*blood\s+token",
         r"create\s+.*artifact\s+token",
-        r"put\s+.*onto\s+the\s+battlefield"
+        r"put\s+(?:an?\s+)?artifact[^\n]*onto\s+the\s+battlefield"
     ],
     "creature_dies": [
         r"sacrifice\s+(a|another|one\s+or\s+more|two|\d+|x|a\s+nontoken)\s+creature",
@@ -225,7 +225,7 @@ MECHANICAL_TAG_PATTERNS: dict[str, list[str]] = {
     "counters_own_spell": [
         r"whenever\s+(?:you|a\s+player)\s+casts?\s+(?:a|an)\s+(?:noncreature|artifact|spell)[^\n]*\bcounter\s+(?:that\s+spell|it)\b",
         r"whenever\s+a\s+player\s+casts?\s+a\s+spell[^\n]*flip\s+a\s+coin[^\n]*\bcounter\s+that\s+spell\b",
-        r"whenever\s+the\s+first\s+noncreature\s+spell\s+is\s+cast[^\n]*\bcounter\s+that\s+spell\b",
+        r"whenever\s+the\s+first\s+noncreature\s+spell(?:\s+of\s+a\s+turn)?\s+is\s+cast[^\n]*\bcounter\s+that\s+spell\b",
         r"all\s+spells\s+are\s+countered\s+unless",
         r"whenever\s+a\s+(?:player\s+casts\s+a\s+)?spell\s+is\s+cast[^\n]*any\s+(?:other\s+)?player\s+may\s+pay[^\n]*\bcounter\s+(?:that|the)\s+spell\b",
         r"whenever\s+a\s+player\s+casts\s+a\s+spell[^\n]*any\s+(?:other\s+)?player\s+may\s+pay[^\n]*\bcounter\s+(?:that\s+spell|the\s+spell|it)\b",
@@ -361,6 +361,7 @@ class CardVector:
     inputs: dict[str, float] = field(default_factory=dict)
     outputs: dict[str, float] = field(default_factory=dict)
     tags: set[str] = field(default_factory=set)
+    innate_outputs: set[str] = field(default_factory=set)
     is_permanent: bool = False
     is_repeatable: bool = False
 
@@ -421,10 +422,23 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
     inputs: dict[str, float] = {}
     outputs: dict[str, float] = {}
     tags: set[str] = set()
+    innate_outputs: set[str] = set()
+
+    is_spell_redirect = (
+        "whenever you cast" in oracle
+        and "same name" in oracle
+        and ("search your graveyard" in oracle or "search your library" in oracle)
+    )
+    is_opponent_ward_trigger = bool(
+        re.search(r"becomes?\s+the\s+target\s+of\s+a\s+spell(?:\s+or\s+ability)?\s+an\s+opponent\s+controls", oracle)
+    )
 
     for domain, patterns in INPUT_PATTERNS.items():
         if domain == "creature_etb" and re.search(r"whenever\s+a\s+creature\s+(?:you\s+control\s+)?with\s+defender\s+enters", oracle, re.IGNORECASE):
             # Prevent Arcades-style defender triggers from looping with generic ETB titans
+            continue
+        if domain == "graveyard_fill" and is_spell_redirect:
+            # Mishra searches graveyard/hand/library for a same-name cast spell; not a mill/reanimator commander
             continue
         weight = 0.0
         for pattern in patterns:
@@ -436,15 +450,32 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
     for domain, patterns in OUTPUT_PATTERNS.items():
         weight = 0.0
         for pattern in patterns:
+            if domain == "graveyard_fill" and is_opponent_ward_trigger and "counter" in pattern:
+                # Opponent-only ward/hexproof triggers (Frost Titan, Amulet of Safekeeping) do not fill graveyards
+                continue
             if re.search(pattern, oracle, re.IGNORECASE):
                 weight += 1.0
         if weight > 0.0:
             outputs[domain] = min(2.5, weight)
 
     # Compile directional mechanical payoff tags
+    is_singleton_same_name_counter = (
+        "same name as the spell" in oracle
+        or "same name as that spell" in oracle
+        or ("pays {x}" in oracle and "graveyards" in oracle)
+    )
+    is_free_cast_hoser = (
+        "no mana was spent to cast it" in oracle
+        and "counter that spell" in oracle
+        and "opponent" not in oracle
+    )
+
     for tag, patterns in MECHANICAL_TAG_PATTERNS.items():
         if tag in {"counters_own_spell", "exiles_own_spell", "payoff_on_death", "payoff_on_gy_permanent"} and not is_permanent:
             # One-shot instants/sorceries are not passive permanent engines
+            continue
+        if tag == "counters_own_spell" and (is_singleton_same_name_counter or is_free_cast_hoser):
+            # Exclude Cephalid Shrine (X=0 in singleton) and Vexing Bauble (nonbos with Possibility Storm)
             continue
         for pattern in patterns:
             if re.search(pattern, oracle, re.IGNORECASE):
@@ -478,15 +509,23 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
     if is_permanent and "from your graveyard" in oracle and "return" in oracle:
         tags.add("payoff_on_gy_permanent")
 
-    # Inherent type line outputs
+    # Inherent type line outputs (tracked separately so they cannot form fake 3.0x closed loops)
     if "instant" in type_line or "sorcery" in type_line:
-        outputs["spells_cast"] = max(outputs.get("spells_cast", 0.0), 1.0)
+        if "spells_cast" not in outputs:
+            outputs["spells_cast"] = 1.0
+            innate_outputs.add("spells_cast")
     if "creature" in type_line:
-        outputs["creature_etb"] = max(outputs.get("creature_etb", 0.0), 1.0)
+        if "creature_etb" not in outputs:
+            outputs["creature_etb"] = 1.0
+            innate_outputs.add("creature_etb")
     if "artifact" in type_line:
-        outputs["artifact_etb"] = max(outputs.get("artifact_etb", 0.0), 1.0)
+        if "artifact_etb" not in outputs:
+            outputs["artifact_etb"] = 1.0
+            innate_outputs.add("artifact_etb")
     if "land" in type_line:
-        outputs["land_etb"] = max(outputs.get("land_etb", 0.0), 1.0)
+        if "land_etb" not in outputs:
+            outputs["land_etb"] = 1.0
+            innate_outputs.add("land_etb")
 
     return CardVector(
         name=name,
@@ -496,6 +535,7 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
         inputs=inputs,
         outputs=outputs,
         tags=tags,
+        innate_outputs=innate_outputs,
         is_permanent=is_permanent,
         is_repeatable=is_repeatable
     )
@@ -570,8 +610,8 @@ def score_commander_payoff_alignment(
         bonus += 85.0
         notes.append(f"Amplifies or scales counters generated by {cmd_vec.name}")
 
-    # 6. Mass reanimation payoff (Iname as One, graveyard commanders)
-    cmd_cares_gy = (
+    # 6. Mass reanimation payoff (Iname as One, graveyard commanders — never spell-redirect-search commanders like Mishra)
+    cmd_cares_gy = not is_spell_redirect_search_commander(cmd_vec) and (
         "graveyard_fill" in cmd_vec.inputs
         or "graveyard_fill" in cmd_vec.outputs
         or ("graveyard" in cmd_o and ("spirit" in cmd_o or "creature card" in cmd_o))
@@ -726,6 +766,8 @@ def evaluate_pairwise_synergy(
 
     fwd_link = 0.0
     for domain in ALL_DOMAINS:
+        if domain in card_a.innate_outputs:
+            continue
         out_a = card_a.outputs.get(domain, 0.0)
         in_b = card_b.inputs.get(domain, 0.0)
         if out_a > 0.0 and in_b > 0.0:
@@ -734,6 +776,8 @@ def evaluate_pairwise_synergy(
 
     bwd_link = 0.0
     for domain in ALL_DOMAINS:
+        if domain in card_b.innate_outputs:
+            continue
         out_b = card_b.outputs.get(domain, 0.0)
         in_a = card_a.inputs.get(domain, 0.0)
         if out_b > 0.0 and in_a > 0.0:

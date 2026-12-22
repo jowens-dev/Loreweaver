@@ -416,9 +416,9 @@ WIN_CON_PACKAGES: dict[str, list[dict[str, Any]]] = {
         {"name": "End-Raze Forerunners", "colors": {"G"}, "desc": "Budget Craterhoof granting +2/+2, vigilance, and trample."},
         {"name": "Akroma's Will", "colors": {"W"}, "desc": "Instant-speed unblockable, double strike, and indestructible alpha strike."},
         {"name": "True Conviction", "colors": {"W"}, "desc": "Grants double strike and lifelink to your entire team."},
-        {"name": "Shared Animosity", "colors": {"R"}, "desc": "Exponential combat power scaling for attacking creatures."},
+        {"name": "Shared Animosity", "colors": {"R"}, "requires_theme": "tribal_or_tokens", "desc": "Exponential combat power scaling for attacking creatures."},
         {"name": "Aggravated Assault", "colors": {"R"}, "desc": "Repeatable extra combat steps."},
-        {"name": "Moraug, Fury of Akoum", "colors": {"R"}, "desc": "Landfall-triggered cascading combat steps."},
+        {"name": "Moraug, Fury of Akoum", "colors": {"R"}, "requires_theme": "landfall", "desc": "Landfall-triggered cascading combat steps."},
         {"name": "Combat Celebrant", "colors": {"R"}, "desc": "Exert attacker triggering an extra combat phase."},
         {"name": "Port Razer", "colors": {"R"}, "desc": "Extra combat phase for each different opponent damaged."},
         {"name": "Karlach, Fury of Avernus", "colors": {"R"}, "desc": "First strike and extra combat phase on first attack each turn."},
@@ -920,7 +920,7 @@ def classify_card_role(card: dict[str, Any]) -> set[str]:
         roles.add("draw")
 
     # Removal & Sweepers
-    if re.search(r"(destroy|exile|counter)\s+target|deals?\s+(\d+|x)\s+damage\s+to\s+target", oracle):
+    if re.search(r"(destroy|exile|counter)\s+target|deals?\s+(\d+|x)\s+damage\s+to\s+target|shuffles?\s+it\s+into\s+(?:their|its\s+owner'?s)\s+library", oracle):
         roles.add("removal")
     if re.search(r"(destroy\s+all|exile\s+all|each\s+opponent\s+sacrifices|all\s+creatures\s+get\s+-)", oracle):
         roles.add("removal")
@@ -1210,6 +1210,76 @@ def query_tribal_payoffs_and_creatures(
     return sorted_payoffs, creature_rows
 
 
+_COLOR_WORD_TO_CODE = {
+    "white": "W",
+    "blue": "U",
+    "black": "B",
+    "red": "R",
+    "green": "G",
+}
+
+
+def is_off_color_hosed_card(card: dict[str, Any], allowed_colors: set[str]) -> bool:
+    """Return True if a colorless card's spell-discount/trigger/anthem targets only off-color spells."""
+    if card.get("color_identity"):
+        # Colored cards (e.g. Planeshift Familiars like Nightscape Familiar) are legal and useful in-color
+        return False
+    oracle = str(card.get("oracle_text") or "").lower()
+    if not oracle:
+        return False
+    clause_patterns = (
+        r"((?:(?:white|blue|black|red|green)(?:\s+and\s+|\s*,\s*|\s+or\s+)?)+)\s+(?:(?:creature|instant|sorcery|enchantment|artifact|permanent)\s+)?spells?\s+you\s+cast\s+cost\b",
+        r"\bwhenever\s+you\s+cast\s+an?\s+((?:(?:white|blue|black|red|green)(?:\s+and\s+|\s*,\s*|\s+or\s+)?)+)\s+(?:(?:instant|sorcery|creature|enchantment|artifact|permanent)(?:\s+or\s+(?:instant|sorcery|creature|enchantment|artifact|permanent))?\s+)?spell\b",
+        r"((?:(?:white|blue|black|red|green)(?:\s+and\s+|\s*,\s*|\s+or\s+)?)+)\s+creatures?\s+you\s+control\s+get\b",
+    )
+    for pat in clause_patterns:
+        for m in re.finditer(pat, oracle):
+            colors_found = [
+                _COLOR_WORD_TO_CODE[cw]
+                for cw in re.findall(r"\b(white|blue|black|red|green)\b", m.group(1))
+            ]
+            if colors_found and all(c not in allowed_colors for c in colors_found):
+                return True
+    return False
+
+
+def is_generic_tribal_choice_card(card: dict[str, Any]) -> bool:
+    """Return True for non-land generic tribal payoff cards like Vanquisher's Banner / Herald's Horn / Icon of Ancestry.
+
+    Excludes trigger doublers (Roaming Throne), board wipes (Crippling Fear, Raise the Palisade),
+    and protection pieces (Steely Resolve) that are staples outside tribal decks.
+    """
+    tl = str(card.get("type_line") or "").lower()
+    if "land" in tl:
+        return False
+    oracle = str(card.get("oracle_text") or "").lower()
+    if not re.search(r"\bchoose\s+a\s+creature\s+type\b", oracle):
+        return False
+    if "triggers an additional time" in oracle or "get -3/-3" in oracle or "return all creatures" in oracle or "have shroud" in oracle:
+        return False
+    return any(k in oracle for k in (
+        "of the chosen type get +",
+        "of the chosen type cost {",
+        "creature spell of the chosen type",
+        "creature of the chosen type",
+        "look at the top card of your library",
+        "put a charge counter",
+    ))
+
+
+def is_free_cast_counter_hoser(card: dict[str, Any]) -> bool:
+    """Return True for symmetrical free-spell counters like Vexing Bauble that nonbo with Possibility Storm.
+
+    Preserves opponent-only hatebears (Lavinia, Boromir) that do not counter your own free casts.
+    """
+    oracle = str(card.get("oracle_text") or "").lower()
+    return (
+        "no mana was spent to cast it" in oracle
+        and "counter that spell" in oracle
+        and "opponent" not in oracle
+    )
+
+
 # Proven format-legal archetype payoff staples (ordered by mechanical impact)
 ARCHETYPE_PAYOFF_STAPLES: dict[str, list[str]] = {
     "spell_redirect_search": [
@@ -1218,6 +1288,7 @@ ARCHETYPE_PAYOFF_STAPLES: dict[str, list[str]] = {
         "Planar Chaos",
         "Nullstone Gargoyle",
         "Ice Cave",
+        "Void Mirror",
         "Praetor's Grasp",
         "Thada Adel, Acquisitor",
         "Gonti, Lord of Luxury",
@@ -2040,14 +2111,18 @@ def score_synergy(
         score += 50.0
         matched_archetype = True
 
-    # 11. Artifacts / Equipment / Voltron
-    if ("artifact" in cmd_text or "equipment" in cmd_text) or win_con == "voltron":
+    # 11. Artifacts / Equipment / Voltron (split Equipment vs Artifact; bare type-line gets tiebreaker only, NEVER matched_archetype/+15)
+    type_tiebreaker = 0.0
+    if "equipment" in cmd_text or "equip" in cmd_text or win_con == "voltron":
         if "equipment" in type_line or "equip" in oracle:
             score += 30.0
             matched_archetype = True
-        elif "artifact" in type_line:
-            score += 20.0
+    if "artifact" in cmd_text:
+        if any(k in oracle for k in ("artifact", "affinity for artifacts", "improvise")):
+            score += 22.0
             matched_archetype = True
+        elif "artifact" in type_line:
+            type_tiebreaker += 4.0
 
     # 12. Shared Subtype / Typal Bonus (stronger when tribal:<tribe> is a primary archetype)
     tribal_suppressed = bool(arch_set & {"mass_reanimation", "discard_payoff", "hellbent_madness"})
@@ -2056,7 +2131,7 @@ def score_synergy(
         if s not in {"legendary", "creature", "artifact"} and len(s) > 2:
             is_det_tribe = s in detected_tribes
             pl = _tribe_plural(s)
-            if s in subtypes:
+            if s in subtypes and (is_det_tribe or (s not in GENERIC_NON_TRIBAL_SUBTYPES and s != "human")):
                 score += 45.0 if is_det_tribe else 20.0
                 if is_det_tribe:
                     matched_archetype = True
@@ -2074,7 +2149,7 @@ def score_synergy(
                 score += 65.0 if is_det_tribe else 35.0
                 matched_archetype = True
 
-    # Mark mechanical match if any rule block above contributed
+    # Mark mechanical match if any rule block above contributed (bare type_tiebreaker never promotes matched_archetype)
     if score > 0.0:
         matched_archetype = True
     mech_total = mech_score + score
@@ -2100,7 +2175,7 @@ def score_synergy(
         else:
             rank_score = max(0.0, (15000.0 - rank) / 3000.0)
 
-    total_score = mech_total + rank_score
+    total_score = mech_total + rank_score + type_tiebreaker
 
     # 15. Mana curve scoring based on bracket
     curve_adj = 0.0
@@ -3111,9 +3186,32 @@ def query_targeted_synergy_candidates(
                 oracle_text LIKE '%counter that spell%'
                 OR oracle_text LIKE '%bottom of their library%'
               )
+              AND oracle_text NOT LIKE '%no mana was spent%'
+              AND oracle_text NOT LIKE '%same name as the spell%'
             ORDER BY edhrec_rank ASC LIMIT 40
         """
         cursor.execute(sql, legal_ids)
+        targeted.extend([db.parse_card_row(r) for r in cursor.fetchall()])
+
+    if "artifact" in cmd_text or "spell_redirect_search" in archetypes:
+        sql_art = f"""
+            SELECT id, name, name_lower, mana_cost, cmc, type_line, types,
+                   subtypes, colors, color_identity, oracle_text, flavor_text,
+                   set_code, set_type, layout, reprint, keywords, image_url, edhrec_rank,
+                   is_commander, commander_legal
+            FROM cards
+            WHERE color_identity IN ({placeholders})
+              AND commander_legal = 1
+              AND edhrec_rank IS NOT NULL
+              AND (
+                oracle_text LIKE '%whenever you cast an artifact%'
+                OR oracle_text LIKE '%whenever an artifact%enters%'
+                OR oracle_text LIKE '%affinity for artifacts%'
+                OR oracle_text LIKE '%artifact spells you cast cost%'
+              )
+            ORDER BY edhrec_rank ASC LIMIT 80
+        """
+        cursor.execute(sql_art, legal_ids)
         targeted.extend([db.parse_card_row(r) for r in cursor.fetchall()])
 
     return targeted
@@ -3236,6 +3334,19 @@ def build_deck(
     commander_names_lower = {cmd["name"].lower() for cmd in commanders}
 
     # 3. Filter pool by Bracket, Budget, House Rules, & Custom Bans
+    primary_cmd_vec = compile_card_vector(primary_commander)
+    primary_cmd_text_lc = f"{primary_commander.get('name', '')} {primary_commander.get('oracle_text', '')}".lower()
+    detected_archetypes = detect_commander_archetypes(
+        primary_commander, cmd_vec=primary_cmd_vec, prompt_tokens=prompt_tokens, intents=intents
+    )
+    ordered_archetypes = _order_archetypes(detected_archetypes)
+    allow_generic_tribal = (
+        any(a.startswith("tribal:") for a in detected_archetypes)
+        or "tribal" in prompt_tokens
+        or "typal" in prompt_tokens
+    )
+    block_free_cast_hosers = "spell_redirect_search" in detected_archetypes
+
     pool_prices = get_bulk_prices(conn, [c["name"] for c in pool])
     filtered_pool: list[dict[str, Any]] = []
     for c in pool:
@@ -3254,6 +3365,12 @@ def build_deck(
             bracket=bracket,
             price_usd=c_price,
         ):
+            continue
+        if is_off_color_hosed_card(c, allowed_colors):
+            continue
+        if not allow_generic_tribal and is_generic_tribal_choice_card(c):
+            continue
+        if block_free_cast_hosers and is_free_cast_counter_hoser(c):
             continue
 
         if not cfg["allow_fast_mana"] and name_lower in FAST_MANA_CARDS:
@@ -3314,6 +3431,12 @@ def build_deck(
             price_usd=c_price,
         ):
             return False
+        if is_off_color_hosed_card(card, allowed_colors):
+            return False
+        if not allow_generic_tribal and is_generic_tribal_choice_card(card):
+            return False
+        if block_free_cast_hosers and is_free_cast_counter_hoser(card):
+            return False
         eff_p = 0.25 if c_price == DEFAULT_SENTINEL_PRICE else float(c_price)
         if enforce_running_budget and enforce_budget_cap and (running_price + eff_p > budget_total_target - land_reserve):
             return False
@@ -3344,36 +3467,70 @@ def build_deck(
                 if r_card and set(r_card["color_identity"]).issubset(allowed_colors):
                     add_card(r_card, "ramp")
 
-    # 4.5 / 4.8. Archetype Payoff Staple Floor & Win-Condition Package
+    # 4.5 / 4.8. Archetype Payoff Staple Floor & Theme-Scored Win-Condition Package
     # When preferred_win_con is the default 'combat' and real archetypes were detected (non-cEDH),
     # run Step 4.8 FIRST so expensive commanders (e.g. Edgar $30.86, Atraxa $24.05) allocate
     # budget to core archetype payoffs before generic combat finishers.
-    primary_cmd_vec = compile_card_vector(primary_commander)
-    primary_cmd_text_lc = f"{primary_commander.get('name', '')} {primary_commander.get('oracle_text', '')}".lower()
-    detected_archetypes = detect_commander_archetypes(
-        primary_commander, cmd_vec=primary_cmd_vec, prompt_tokens=prompt_tokens, intents=intents
+    is_artifact_cmd = (
+        "artifact" in primary_cmd_text_lc
+        or "artifact" in prompt_tokens
+        or "spell_redirect_search" in detected_archetypes
     )
-    ordered_archetypes = _order_archetypes(detected_archetypes)
+    is_landfall_cmd = "landfall" in detected_archetypes
+    is_tribal_or_tokens_cmd = (
+        "token_payoff" in detected_archetypes
+        or any(a.startswith("tribal:") for a in detected_archetypes)
+    )
 
     def _run_win_con_package() -> None:
+        active_themes: set[str] = set()
+        if is_artifact_cmd:
+            active_themes.add("artifact")
+        if is_landfall_cmd:
+            active_themes.add("landfall")
+        if is_tribal_or_tokens_cmd:
+            active_themes.add("tribal_or_tokens")
+
+        ranked_pkg: list[tuple[int, float, dict[str, Any]]] = []
         for pkg_item in WIN_CON_PACKAGES[preferred_win_con]:
-            if len(categorized["win_con"]) >= cfg["target_win_con"]:
-                break
-            if pkg_item.get("requires_theme") == "artifact" and "artifact" not in primary_cmd_text_lc and "artifact" not in prompt_tokens:
+            req_theme = pkg_item.get("requires_theme")
+            if req_theme and req_theme not in active_themes:
                 continue
             if is_card_excluded(pkg_item["name"], budget=budget, house_rules=house_rules_set, custom_bans=custom_bans_set, bracket=bracket):
                 continue
-            if pkg_item["colors"].issubset(allowed_colors):
-                card = db.get_card_by_name(conn, pkg_item["name"])
-                if card:
-                    nl = card["name"].lower()
-                    if (not cfg["allow_combos"] or "no_combos" in house_rules_set) and preferred_win_con == "combo":
-                        continue
-                    if (not cfg["allow_fast_mana"] or "no_fast_mana" in house_rules_set) and nl in FAST_MANA_CARDS:
-                        continue
-                    if bracket <= 3 and nl in {"thassa's oracle", "demonic consultation", "underworld breach", "lion's eye diamond"}:
-                        continue
-                    add_card(card, "win_con")
+            if not pkg_item["colors"].issubset(allowed_colors):
+                continue
+            card = db.get_card_by_name(conn, pkg_item["name"])
+            if not card:
+                continue
+            nl = card["name"].lower()
+            if (not cfg["allow_combos"] or "no_combos" in house_rules_set) and preferred_win_con == "combo":
+                continue
+            if (not cfg["allow_fast_mana"] or "no_fast_mana" in house_rules_set) and nl in FAST_MANA_CARDS:
+                continue
+            if bracket <= 3 and nl in {"thassa's oracle", "demonic consultation", "underworld breach", "lion's eye diamond"}:
+                continue
+            c_vec = compile_card_vector(card)
+            p_score, _, _ = evaluate_pairwise_synergy(c_vec, primary_cmd_vec, is_commander=True)
+            _, m_score = score_synergy(
+                card, primary_commander, prompt_tokens, preferred_win_con, bracket,
+                intents=intents, cmd_vec=primary_cmd_vec, archetypes=detected_archetypes,
+                return_breakdown=True
+            )
+            theme_priority = 2 if (req_theme and req_theme in active_themes) else (1 if (p_score > 0.0 or m_score > 0.0) else 0)
+            # Only defer 0-synergy generic finishers on non-cEDH artifact-themed combat builds so non-token
+            # landfall/tribal decks keep Craterhoof/Akroma's Memorial/Aggravated Assault and Bracket 5
+            # fills all 4 win_con slots before cEDH fast mana consumes the moderate budget cap.
+            if preferred_win_con == "combat" and not cfg["cedh_meta"] and "artifact" in active_themes and theme_priority == 0:
+                continue
+            ranked_pkg.append((theme_priority, p_score + m_score, card))
+
+        if preferred_win_con == "combat":
+            ranked_pkg.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        for _, _, card in ranked_pkg:
+            if len(categorized["win_con"]) >= cfg["target_win_con"]:
+                break
+            add_card(card, "win_con")
 
     # Track which cards were placed by the Step 4.8 archetype floor so budget reconciliation protects them first
     floor_card_names: set[str] = set()
@@ -3571,6 +3728,9 @@ def build_deck(
                 return "damage to each opponent" in ol or "damage to any target" in ol or "deals 2 damage to each" in ol
             if mode == "combo":
                 return "win the game" in ol or "copy target" in ol or "untap all" in ol or "without paying its mana cost" in ol
+            if is_artifact_cmd and ("artifact" in tl or "artifact" in ol) and cmc_v >= 4:
+                if "creature" in tl or any(k in ol for k in ("becomes a ", "become artifact creatures", "deals ", "loses ", "trample", "double strike")):
+                    return True
             return "trample" in ol or "extra combat" in ol or "additional combat" in ol or ("creature" in tl and cmc_v >= 5)
 
         for score, card, roles in scored_candidates:
@@ -3605,14 +3765,64 @@ def build_deck(
                 continue
             add_card(card, "draw")
 
-    # Fill Removal quota
-    for score, card, roles in scored_candidates:
+    # Fill Removal quota (rank by synergy + efficiency/flexibility quality so Terminate/Bedevil/Chaos Warp/Vandalblast beat Murder)
+    def _removal_quality_bonus(card_obj: dict[str, Any]) -> float:
+        if bracket >= 5:
+            return 0.0
+        ol = (card_obj.get("oracle_text") or "").lower()
+        raw_cmc = card_obj.get("cmc")
+        cmc_v = float(raw_cmc) if raw_cmc is not None else 3.0
+        q = 0.0
+        is_sweeper = bool(re.search(r"\b(?:destroy all|exile all|overload)\b", ol))
+        if cmc_v <= 1.0:
+            q += 24.0
+        elif cmc_v == 2.0:
+            q += 20.0
+        elif cmc_v == 3.0:
+            q += 6.0
+        elif cmc_v >= 4.0 and not is_sweeper:
+            q -= 6.0
+        # Word-boundary targeting/flexibility check (avoids 'nonartifact'/'nonenchantment' false positives)
+        is_flexible = is_sweeper or bool(
+            re.search(
+                r"(?:destroy|exile)\s+target\s+(?:[\w\s,]*\b(?:artifact|enchantment|planeswalker|permanent)\b)"
+                r"|\btarget\s+nonland\s+permanent\b"
+                r"|\bshuffles?\s+it\s+into\b",
+                ol,
+            )
+        )
+        if is_flexible:
+            q += 18.0
+        rank_v = card_obj.get("edhrec_rank")
+        if rank_v is not None:
+            q += max(0.0, (1500.0 - float(rank_v)) / 75.0)
+        # Penalize vanilla 3-CMC single-target creature-only / Cancel-tier filler
+        if cmc_v == 3.0 and not is_flexible and len(ol.strip()) <= 65:
+            if ol.strip() in {"destroy target creature.", "counter target spell."} or re.match(r"^destroy\s+target\s+non\w+\s+creature", ol.strip()):
+                q -= 15.0
+        return q
+
+    def _removal_sort_key(base_score: float, card_obj: dict[str, Any]) -> float:
+        bonus = _removal_quality_bonus(card_obj)
+        if budget == "unlimited":
+            return base_score + bonus
+        weave_beta = WEAVE_BUDGET_BETA_MAP.get(budget, 1.0)
+        c_p = prices_map.get(card_obj["name"], DEFAULT_SENTINEL_PRICE)
+        pen = calculate_price_penalty(c_p, beta=weave_beta)
+        return base_score + (bonus / max(1.0, pen * 0.75))
+
+    removal_candidates = [
+        (_removal_sort_key(score, card), card, roles)
+        for score, card, roles in scored_candidates
+        if "removal" in roles
+    ]
+    removal_candidates.sort(key=lambda item: item[0], reverse=True)
+    for _, card, roles in removal_candidates:
         if len(categorized["removal"]) >= cfg["target_removal"]:
             break
-        if "removal" in roles:
-            if "planeswalker" in card.get("type_line", "").lower() and get_pw_count() >= 5:
-                continue
-            add_card(card, "removal")
+        if "planeswalker" in card.get("type_line", "").lower() and get_pw_count() >= 5:
+            continue
+        add_card(card, "removal")
 
     # Priority Drafting for Planeswalker Theme & Multi-Activation Engine
     target_nonlands = 100 - num_commanders - cfg["target_lands"]

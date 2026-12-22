@@ -452,3 +452,102 @@ def test_mishra_perturbations_adapt_cleanly():
             assert "Blood Funnel" in names
     finally:
         conn.close()
+
+
+def test_mishra_systemic_quality_and_no_nonbos():
+    """Regression gate for the 7 systemic engine fixes diagnosed from the live Mishra build."""
+    conn = db.get_connection()
+    try:
+        d1 = deck_builder.build_deck(conn=conn, commander_name="Mishra, Artificer Prodigy", bracket=3, budget="budget", house_rules=["no_combos"])
+        d2 = deck_builder.build_deck(conn=conn, commander_name="Mishra, Artificer Prodigy", bracket=3, budget="budget", house_rules=["no_combos"])
+        _assert_legal_budget_deck(d1, {"U", "B", "R"}, max_price=100.0)
+        assert d1["decklist_text"] == d2["decklist_text"], "Mishra deck build must be deterministic!"
+
+        names = _all_deck_names(d1)
+        assert "Possibility Storm" in names
+        assert "Blood Funnel" in names
+
+        for forbidden in (
+            "Cephalid Shrine",
+            "Vexing Bauble",
+            "Oketra's Monument",
+            "Vanquisher's Banner",
+            "Rise of the Dark Realms",
+            "Frost Titan",
+            "Amulet of Safekeeping",
+            "Shared Animosity",
+        ):
+            assert forbidden not in names, f"Off-theme/nonbo card '{forbidden}' leaked into Mishra!"
+
+        # Win conditions must contain on-theme artifact finishers, none at 0.0 mechanical/pairwise synergy
+        mishra = d1["commander"]
+        mv = synergy_engine.compile_card_vector(mishra)
+        wc_cards = d1["categories"]["win_con"]
+        wc_names = {c["name"] for c in wc_cards}
+        assert len({"Kappa Cannoneer", "Cyberdrive Awakener", "Myr Battlesphere"} & wc_names) >= 2, (
+            f"Expected >=2 artifact finishers in win_con, got: {sorted(wc_names)}"
+        )
+        for wc in wc_cards:
+            ps, _, _ = synergy_engine.evaluate_pairwise_synergy(synergy_engine.compile_card_vector(wc), mv, is_commander=True)
+            _, ms = deck_builder.score_synergy(wc, mishra, set(), "combat", 3, return_breakdown=True)
+            assert (ps > 0.0 or ms > 0.0), f"Win-con '{wc['name']}' scored 0.0 pairwise & mechanical synergy with Mishra!"
+    finally:
+        conn.close()
+
+
+def test_systemic_engine_fixes_unit_contracts():
+    """Verify innate type-line loops, ward/reanimation exclusions, off-color filter, and removal quality."""
+    conn = db.get_connection()
+    try:
+        mishra = db.get_card_by_name(conn, "Mishra, Artificer Prodigy")
+        mv = synergy_engine.compile_card_vector(mishra)
+        assert "graveyard_fill" not in mv.inputs
+
+        for zero_card in ("Oketra's Monument", "Bontu's Monument", "Vanquisher's Banner", "Frost Titan", "Amulet of Safekeeping", "Rise of the Dark Realms"):
+            c = db.get_card_by_name(conn, zero_card)
+            ps, _, is_loop = synergy_engine.evaluate_pairwise_synergy(synergy_engine.compile_card_vector(c), mv, is_commander=True)
+            assert is_loop is False, f"{zero_card} formed fake closed loop with Mishra!"
+            assert ps == 0.0, f"{zero_card} expected 0.0 pairwise with Mishra, got {ps}"
+
+        for valid_tag in ("Blood Funnel", "Planar Chaos", "Nullstone Gargoyle", "Ice Cave", "Void Mirror"):
+            c = db.get_card_by_name(conn, valid_tag)
+            assert "counters_own_spell" in synergy_engine.compile_card_vector(c).tags, f"{valid_tag} missing counters_own_spell"
+
+        for blocked_tag in ("Cephalid Shrine", "Vexing Bauble", "Counterspell"):
+            c = db.get_card_by_name(conn, blocked_tag)
+            assert "counters_own_spell" not in synergy_engine.compile_card_vector(c).tags, f"{blocked_tag} falsely tagged counters_own_spell"
+
+        oketra = db.get_card_by_name(conn, "Oketra's Monument")
+        assert deck_builder.is_off_color_hosed_card(oketra, {"U", "B", "R"}) is True
+        assert deck_builder.is_off_color_hosed_card(oketra, {"W", "U", "B"}) is False
+        # Planeshift Familiars (colored) must NOT be excluded in matching color identities
+        nightscape = db.get_card_by_name(conn, "Nightscape Familiar")
+        assert deck_builder.is_off_color_hosed_card(nightscape, {"U", "B"}) is False
+        assert deck_builder.is_off_color_hosed_card(nightscape, {"B", "R"}) is False
+        # Generic tribal filter catches Vanquisher's Banner but preserves lands & Roaming Throne
+        assert deck_builder.is_generic_tribal_choice_card(db.get_card_by_name(conn, "Vanquisher's Banner")) is True
+        assert deck_builder.is_generic_tribal_choice_card(db.get_card_by_name(conn, "Cavern of Souls")) is False
+        roaming = db.get_card_by_name(conn, "Roaming Throne")
+        if roaming:
+            assert deck_builder.is_generic_tribal_choice_card(roaming) is False
+        # Free-cast hoser catches Vexing Bauble but preserves opponent-only Lavinia
+        assert deck_builder.is_free_cast_counter_hoser(db.get_card_by_name(conn, "Vexing Bauble")) is True
+        lavinia = db.get_card_by_name(conn, "Lavinia, Azorius Renegade")
+        if lavinia:
+            assert deck_builder.is_free_cast_counter_hoser(lavinia) is False
+        # Direct graveyard_fill output suppression on Frost Titan & Amulet of Safekeeping (2nd-person ward)
+        assert "graveyard_fill" not in synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Frost Titan")).outputs
+        assert "graveyard_fill" not in synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Amulet of Safekeeping")).outputs
+        # Bare artifact type-line must NOT grant +19.0 mech_total via matched_archetype promotion
+        _, bontu_mech = deck_builder.score_synergy(db.get_card_by_name(conn, "Bontu's Monument"), mishra, set(), "combat", 3, return_breakdown=True)
+        assert bontu_mech == 0.0, f"Bontu's Monument got mech_total={bontu_mech} purely from artifact type line!"
+
+        # Removal quality: Mishra's removal must omit Murder-tier filler and favor flexible/efficient Grixis options
+        d = deck_builder.build_deck(conn=conn, commander_name="Mishra, Artificer Prodigy", bracket=3, budget="budget", house_rules=["no_combos"])
+        rem_names = {c["name"] for c in d["categories"]["removal"]}
+        assert "Murder" not in rem_names
+        assert len({"Bedevil", "Chaos Warp", "Abrade", "Vandalblast", "Terminate"} & rem_names) >= 3, (
+            f"Expected >=3 efficient/flexible removal staples, got: {sorted(rem_names)}"
+        )
+    finally:
+        conn.close()
