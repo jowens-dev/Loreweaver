@@ -36,6 +36,8 @@ try:
         compute_marginal_graph_gain,
         compute_plan_coherence,
         has_counter_plan,
+        has_triggered_lifegain_output,
+        is_cmd_damage_death_commander,
         score_commander_payoff_alignment,
         is_spell_redirect_search_commander,
     )
@@ -60,6 +62,8 @@ except ImportError:
         compute_marginal_graph_gain,
         compute_plan_coherence,
         has_counter_plan,
+        has_triggered_lifegain_output,
+        is_cmd_damage_death_commander,
         score_commander_payoff_alignment,
         is_spell_redirect_search_commander,
     )
@@ -1387,11 +1391,49 @@ ARCHETYPE_PAYOFF_STAPLES: dict[str, list[str]] = {
     "lifegain": [
         "Soul Warden",
         "Well of Lost Dreams",
+        "Marauding Blight-Priest",
+        "Witch of the Moors",
+        "Veinwitch Coven",
+        "Starscape Cleric",
+        "Defiant Bloodlord",
+        "Epicure of Blood",
         "Drogskol Reaver",
         "Vito, Thorn of the Dusk Rose",
         "Sanguine Bond",
         "Aetherflux Reservoir",
         "Ivory Tower",
+        "Dina, Soul Steeper",
+        "Enduring Tenacity",
+    ],
+    "commander_damage_death": [
+        "Basilisk Collar",
+        "Gorgon's Head",
+        "Gorgon Flail",
+        "Falthis, Shadowcat Familiar",
+        "The Masamune",
+        "Waltz of Rage",
+        "Chandra's Ignition",
+        "Viridian Longbow",
+        "Archetype of Finality",
+        "Death Pits of Rath",
+        "Nemesis Mask",
+        "Grappling Hook",
+        "Lure",
+        "Arcbond",
+        "Thornbite Staff",
+        "Fire Whip",
+        "Power of Fire",
+        "Quietus Spike",
+        "Vorpal Sword",
+        "Zagras, Thief of Heartbeats",
+        "Rune of Mortality",
+        "Agent of the Shadow Thieves",
+        "Scourge of the Throne",
+        "Combat Celebrant",
+        "Seize the Day",
+        "World at War",
+        "Saryth, the Viper's Fang",
+        "Ohran Frostfang",
     ],
     "token_payoff": [
         "Warstorm Surge",
@@ -1645,11 +1687,13 @@ ARCHETYPE_FLOOR_MIN: dict[str, int] = {
     "exile_treasure": 5,
     "creature_etb_swarm": 5,
     "graveyard_permanents": 4,
+    "commander_damage_death": 3,
 }
 
 # Deterministic iteration order so core primary engines always secure floor slots first
 ARCHETYPE_PRIORITY: list[str] = [
     "spell_redirect_search",
+    "commander_damage_death",
     "draw_punish_wheels",
     "defender",
     "landfall",
@@ -1703,6 +1747,9 @@ def detect_commander_archetypes(
 
     if is_spell_redirect_search_commander(cmd_vec):
         archetypes.add("spell_redirect_search")
+
+    if is_cmd_damage_death_commander(cmd_vec):
+        archetypes.add("commander_damage_death")
 
     # Death / sacrifice / death-trigger doubling (Teysa "dying", Korvold "sacrifice a permanent", Tergrid)
     if (
@@ -2061,6 +2108,9 @@ def score_synergy(
         matched_archetype = True
     if "lifegain" in arch_set and "payoff_on_lifegain" in cand_vec.tags:
         score += 45.0
+        matched_archetype = True
+    if "commander_damage_death" in arch_set and "payoff_on_cmd_damage_death" in cand_vec.tags:
+        score += 15.0
         matched_archetype = True
 
     # 10c. New archetype directional boosts (prefer on-archetype cards over generic filler)
@@ -2798,6 +2848,60 @@ def query_targeted_synergy_candidates(
             targeted.extend(t_payoffs)
             targeted.extend(t_creatures)
 
+    if "commander_damage_death" in archetypes:
+        sql = f"""
+            SELECT id, name, name_lower, mana_cost, cmc, type_line, types,
+                   subtypes, colors, color_identity, oracle_text, flavor_text,
+                   set_code, set_type, layout, reprint, keywords, image_url, edhrec_rank,
+                   is_commander, commander_legal
+            FROM cards
+            WHERE color_identity IN ({placeholders})
+              AND commander_legal = 1
+              AND edhrec_rank IS NOT NULL
+              AND (
+                oracle_text LIKE '%equipped creature%deathtouch%'
+                OR oracle_text LIKE '%enchanted creature%deathtouch%'
+                OR oracle_text LIKE '%enchanted permanent%deathtouch%'
+                OR oracle_text LIKE '%commanders you control%deathtouch%'
+                OR oracle_text LIKE '%commander creatures you own%deathtouch%'
+                OR oracle_text LIKE '%creatures you control have deathtouch%'
+                OR oracle_text LIKE '%whenever a creature is dealt damage, destroy it%'
+                OR oracle_text LIKE '%all creatures able to block%'
+                OR oracle_text LIKE '%must be blocked if able%'
+                OR oracle_text LIKE '%all creatures block each combat%'
+                OR oracle_text LIKE '%block it this turn if able%'
+                OR oracle_text LIKE '%equipped creature has "%: This creature deals%'
+                OR oracle_text LIKE '%enchanted creature has "%: This creature deals%'
+                OR oracle_text LIKE '%deals damage equal to its power to each other creature%'
+                OR oracle_text LIKE '%deals that much damage to each other creature%'
+                OR oracle_text LIKE '%additional combat phase%'
+                OR oracle_text LIKE '%extra combat phase%'
+              )
+            ORDER BY edhrec_rank ASC LIMIT 80
+        """
+        cursor.execute(sql, legal_ids)
+        targeted.extend([db.parse_card_row(r) for r in cursor.fetchall()])
+
+    if has_triggered_lifegain_output(cmd_vec) and "lifegain" not in archetypes:
+        sql = f"""
+            SELECT id, name, name_lower, mana_cost, cmc, type_line, types,
+                   subtypes, colors, color_identity, oracle_text, flavor_text,
+                   set_code, set_type, layout, reprint, keywords, image_url, edhrec_rank,
+                   is_commander, commander_legal
+            FROM cards
+            WHERE color_identity IN ({placeholders})
+              AND commander_legal = 1
+              AND edhrec_rank IS NOT NULL
+              AND (
+                oracle_text LIKE '%whenever you gain life%'
+                OR oracle_text LIKE '%if you gained life this turn%'
+                OR oracle_text LIKE '%for each 1 life you gained%'
+              )
+            ORDER BY edhrec_rank ASC LIMIT 25
+        """
+        cursor.execute(sql, legal_ids)
+        targeted.extend([db.parse_card_row(r) for r in cursor.fetchall()])
+
     if "draw_punish_wheels" in archetypes:
         sql = f"""
             SELECT id, name, name_lower, mana_cost, cmc, type_line, types,
@@ -3172,6 +3276,8 @@ def query_targeted_synergy_candidates(
               AND (
                 oracle_text LIKE '%whenever you gain life%'
                 OR oracle_text LIKE '%whenever another creature enters%gain 1 life%'
+                OR oracle_text LIKE '%if you gained life this turn%'
+                OR oracle_text LIKE '%for each 1 life you gained%'
               )
             ORDER BY edhrec_rank ASC LIMIT 50
         """

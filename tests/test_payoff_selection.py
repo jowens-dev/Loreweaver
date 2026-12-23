@@ -772,3 +772,179 @@ def test_v2_zero_edge_goodstuff_penalized_in_synergy():
         assert ps_gain["marginal_score"] > gt_gain["marginal_score"] + 150.0
     finally:
         conn.close()
+
+
+def test_commander_damage_death_and_triggered_lifegain():
+    """Verify generalized commander_damage_death event parsing, producer/consumer edges,
+    triggered lifegain output detection (excluding temp-keyword chaff), and Axelrod/Zurgo weaves.
+    """
+    assert "commander_damage_death" in synergy_engine.ONTOLOGY_EVENTS
+    conn = db.get_connection()
+    try:
+        # Commanders consuming commander_damage_death (incl. Zurgo Helmsmasher first-word self-ref)
+        for cname in (
+            "Axelrod Gunnarson",
+            "Zurgo Helmsmasher",
+            "Madame Vastra",
+            "Baron Sengir",
+            "Garza Zol, Plague Queen",
+        ):
+            row = db.get_card_by_name(conn, cname)
+            assert row is not None, f"Missing card {cname}"
+            vec = synergy_engine.compile_card_vector(row)
+            assert "commander_damage_death" in vec.consumes, f"{cname} should consume commander_damage_death"
+            assert synergy_engine.is_cmd_damage_death_commander(vec) is True
+
+        # Non-matching commanders must NOT consume commander_damage_death
+        for cname in ("Teysa Karlov", "Korvold, Fae-Cursed King", "Mishra, Artificer Prodigy"):
+            vec = synergy_engine.compile_card_vector(db.get_card_by_name(conn, cname))
+            assert "commander_damage_death" not in vec.consumes, f"{cname} should not consume commander_damage_death"
+            assert synergy_engine.is_cmd_damage_death_commander(vec) is False
+
+        # True producers across all four enabler classes (deathtouch, lure, dmg-to-creatures, extra combats)
+        for ename in (
+            "Gorgon's Head",
+            "Falthis, Shadowcat Familiar",
+            "Archetype of Finality",
+            "Death Pits of Rath",
+            "The Masamune",
+            "Nemesis Mask",
+            "Grappling Hook",
+            "Waltz of Rage",
+            "Chandra's Ignition",
+            "Viridian Longbow",
+            "Arcbond",
+            "Scourge of the Throne",
+            "Combat Celebrant",
+        ):
+            row = db.get_card_by_name(conn, ename)
+            assert row is not None, f"Missing enabler {ename}"
+            vec = synergy_engine.compile_card_vector(row)
+            assert "commander_damage_death" in vec.produces, f"{ename} should produce commander_damage_death"
+            assert "payoff_on_cmd_damage_death" in vec.tags, f"{ename} missing payoff_on_cmd_damage_death"
+
+        # Also verify Rune of Mortality, Agent of the Shadow Thieves, Saryth, Ohran Frostfang, Roar of Challenge
+        for extra_enabler in (
+            "Rune of Mortality",
+            "Agent of the Shadow Thieves",
+            "Saryth, the Viper's Fang",
+            "Ohran Frostfang",
+            "Roar of Challenge",
+        ):
+            row = db.get_card_by_name(conn, extra_enabler)
+            if row is not None:
+                evec = synergy_engine.compile_card_vector(row)
+                assert "commander_damage_death" in evec.produces, f"{extra_enabler} should produce commander_damage_death"
+
+        # False-positive exclusions (player-only Fiendlash; self-only Breaker of Armies)
+        for bad_name in ("Fiendlash", "Breaker of Armies"):
+            row = db.get_card_by_name(conn, bad_name)
+            assert row is not None, f"Missing card {bad_name}"
+            vec = synergy_engine.compile_card_vector(row)
+            assert "commander_damage_death" not in vec.produces, f"{bad_name} should NOT produce commander_damage_death"
+
+        # Triggered lifegain output helper (excludes keyword-only lifelink & once-per-turn Omnath)
+        ax_vec = synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Axelrod Gunnarson"))
+        assert synergy_engine.has_triggered_lifegain_output(ax_vec) is True
+        for neg_lg in ("Teysa Karlov", "Atraxa, Praetors' Voice", "Omnath, Locus of Creation"):
+            nvec = synergy_engine.compile_card_vector(db.get_card_by_name(conn, neg_lg))
+            assert synergy_engine.has_triggered_lifegain_output(nvec) is False, f"{neg_lg} should not trigger lifegain output"
+        assert "lifegain" not in deck_builder.detect_commander_archetypes(
+            db.get_card_by_name(conn, "Omnath, Locus of Creation")
+        )
+
+        # Genuine lifegain payoffs retain tag; temporary combat-keyword draft chaff drops BOTH tag & life_gain consume
+        for lg_name in (
+            "Marauding Blight-Priest",
+            "Well of Lost Dreams",
+            "Witch of the Moors",
+            "Veinwitch Coven",
+            "Starscape Cleric",
+        ):
+            lvec = synergy_engine.compile_card_vector(db.get_card_by_name(conn, lg_name))
+            assert "payoff_on_lifegain" in lvec.tags, f"{lg_name} should carry payoff_on_lifegain"
+        for chaff_name in ("Kalastria Nightwatch", "Nirkana Assassin"):
+            cvec = synergy_engine.compile_card_vector(db.get_card_by_name(conn, chaff_name))
+            assert "payoff_on_lifegain" not in cvec.tags, f"{chaff_name} temp-keyword chaff should NOT carry payoff_on_lifegain"
+            assert "life_gain" not in cvec.consumes, f"{chaff_name} temp-keyword chaff should NOT consume life_gain"
+
+        # Primary lifegain commander Shanna consumes life_gain; Sliver Overlord & Hand of Vecna are NOT corrupted by norm_oracle
+        shanna = synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Shanna, Purifying Blade"))
+        assert "life_gain" in shanna.consumes, "Shanna, Purifying Blade should consume life_gain"
+        for tr_name, expected_word in (("Sliver Overlord", "sliver"), ("Sliver Queen", "sliver"), ("Hand of Vecna", "hand")):
+            row = db.get_card_by_name(conn, tr_name)
+            if row is not None:
+                tv = synergy_engine.compile_card_vector(row)
+                assert expected_word in tv.oracle_text, f"{tr_name} oracle_text lost {expected_word}"
+                if tr_name == "Sliver Overlord":
+                    assert "tribal:sliver" in tv.produces or "sliver" in tv.tribes
+
+        # Ensure secondary triggered-lifegain redundancy drag respects redundancy_weight=0.0
+        zero_mg = synergy_engine.compute_marginal_graph_gain(
+            synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Marauding Blight-Priest")),
+            ax_vec,
+            {"life_gain": 2.0},
+            {"life_gain": 10.0},
+            role="synergy",
+            redundancy_weight=0.0,
+        )
+        assert zero_mg["redundancy_drag"] == 0.0
+
+        # Directed life_gain edge from Axelrod to Marauding Blight-Priest
+        mbp_vec = synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Marauding Blight-Priest"))
+        edge_score, _fwd, bwd, _is_loop, _notes = synergy_engine.evaluate_directed_edges(
+            mbp_vec, ax_vec, is_commander=True
+        )
+        assert edge_score > 0.0 and any(ev == "life_gain" for ev, _w in bwd)
+
+        # Integration: Axelrod Gunnarson ultra_budget / Bracket 2 / no_combos (Ep. 003 regression)
+        ax1 = deck_builder.build_deck(
+            conn=conn,
+            commander_name="Axelrod Gunnarson",
+            bracket=2,
+            budget="ultra_budget",
+            house_rules=["no_combos"],
+        )
+        ax2 = deck_builder.build_deck(
+            conn=conn,
+            commander_name="Axelrod Gunnarson",
+            bracket=2,
+            budget="ultra_budget",
+            house_rules=["no_combos"],
+        )
+        _assert_legal_budget_deck(ax1, set(ax1["commander"]["color_identity"]), max_price=50.0)
+        assert ax1["decklist_text"] == ax2["decklist_text"]
+        assert ax1["coherence"] == ax2["coherence"]
+
+        ax_names = _all_deck_names(ax1)
+        ax_enablers = [
+            n for n in ax_names
+            if "commander_damage_death" in synergy_engine.compile_card_vector(db.get_card_by_name(conn, n)).produces
+        ]
+        non_extra_combat = [
+            n for n in ax_enablers
+            if "additional combat phase" not in (db.get_card_by_name(conn, n).get("oracle_text") or "").lower()
+            and "extra combat phase" not in (db.get_card_by_name(conn, n).get("oracle_text") or "").lower()
+        ]
+        assert len(ax_enablers) >= 3, f"Axelrod ultra_budget only has {len(ax_enablers)} enablers: {ax_enablers}"
+        assert len(non_extra_combat) >= 2, f"Axelrod ultra_budget needs non-extra-combat enablers: {ax_enablers}"
+        assert ax1["coherence"]["event_balance"]["life_gain"]["consumers"] >= 2, (
+            f"Axelrod life_gain consumers too low: {ax1['coherence']['event_balance'].get('life_gain')}"
+        )
+
+        # Integration: Zurgo Helmsmasher budget / Bracket 3 / no_combos
+        zurgo = deck_builder.build_deck(
+            conn=conn,
+            commander_name="Zurgo Helmsmasher",
+            bracket=3,
+            budget="budget",
+            house_rules=["no_combos"],
+        )
+        _assert_legal_budget_deck(zurgo, set(zurgo["commander"]["color_identity"]), max_price=100.0)
+        z_enablers = [
+            n for n in _all_deck_names(zurgo)
+            if "commander_damage_death" in synergy_engine.compile_card_vector(db.get_card_by_name(conn, n)).produces
+        ]
+        assert len(z_enablers) >= 2, f"Zurgo budget only has {len(z_enablers)} enablers: {z_enablers}"
+    finally:
+        conn.close()

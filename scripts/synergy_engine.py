@@ -270,6 +270,23 @@ MECHANICAL_TAG_PATTERNS: dict[str, list[str]] = {
         r"whenever\s+you\s+gain\s+life",
         r"whenever\s+another\s+creature\s+enters.*?you\s+gain\s+1\s+life",
         r"for\s+each\s+1\s+life\s+you\s+gained",
+        r"if\s+you\s+gained\s+life\s+this\s+turn",
+    ],
+    "payoff_on_cmd_damage_death": [
+        r"(?:equipped|enchanted)\s+(?:creature|permanent)[^\n.]*\b(?:have|has|gains?)\s+(?:[a-z]+\s+and\s+)?deathtouch\b",
+        r"(?:commanders?|commander\s+creatures?|other\s+(?:tapped\s+|attacking\s+)?creatures|(?:tapped\s+|attacking\s+)?creatures)\s+you\s+(?:control|own)[^\n.]*\b(?:have|has|gains?)\s+(?:[a-z]+\s+and\s+)?deathtouch\b",
+        r"commander\s+creatures?\s+you\s+own\s+have\s+\"[^\"]*\.?\s*it\s+gains\s+deathtouch\b",
+        r"as\s+long\s+as\s+enchanted\s+permanent\s+is\s+a\s+creature,\s*it\s+has\s+deathtouch\b",
+        r"target\s+creature\s+you\s+control\s+gains?\s+deathtouch",
+        r"whenever\s+a\s+creature\s+is\s+dealt\s+damage,\s*destroy\s+it",
+        r"all\s+creatures\s+able\s+to\s+block\s+(?:equipped|enchanted|target)\s+creature(?:\s+this\s+turn)?\s+do\s+so",
+        r"(?:equipped|enchanted)\s+creature[^\n.]*must\s+be\s+blocked",
+        r"all\s+creatures\s+block\s+each\s+combat\s+if\s+able",
+        r"have\s+target\s+creature\s+block\s+it\s+this\s+turn\s+if\s+able",
+        r"(?:equipped|enchanted)\s+creature\s+has\s+\"[^\"]*deals?\s+\d+\s+damage\s+to\s+(?:any\s+target|target\s+creature)",
+        r"(?:target\s+creature\s+you\s+control|choose\s+target\s+creature\s+you\s+control\.\s*it)\s+deals?\s+damage\s+equal\s+to\s+its\s+power\s+to\s+each\s+other\s+creature",
+        r"whenever\s+that\s+creature\s+is\s+dealt\s+damage\s+this\s+turn,\s*it\s+deals\s+that\s+much\s+damage\s+to\s+each\s+other\s+creature",
+        r"\b(?:additional|extra)\s+combat\s+phase\b",
     ],
     "mass_reanimation": [
         r"each\s+player\s+exiles\s+all\s+creature\s+cards\s+from\s+(?:their|his\s+or\s+her)\s+graveyard",
@@ -374,7 +391,7 @@ class CardVector:
 
 
 # =============================================================================
-# Loreweaver Synergy Engine v2: 45-Event Producer / Consumer Tag Ontology
+# Loreweaver Synergy Engine v2: 46-Event Producer / Consumer Tag Ontology
 # =============================================================================
 
 ONTOLOGY_EVENTS: list[str] = [
@@ -423,6 +440,7 @@ ONTOLOGY_EVENTS: list[str] = [
     "mana_ramp",
     "planeswalker_loyalty",
     "equipment_attach",
+    "commander_damage_death",
 ]
 
 EVENT_LABELS: dict[str, str] = {
@@ -471,6 +489,7 @@ EVENT_LABELS: dict[str, str] = {
     "mana_ramp": "mana ramp",
     "planeswalker_loyalty": "planeswalker loyalty",
     "equipment_attach": "equipment/aura attach",
+    "commander_damage_death": "commander-damage death",
 }
 
 # Generic subtypes that should NOT auto-form tribal edges unless commander explicitly cares
@@ -682,6 +701,7 @@ PRODUCES_PATTERNS: dict[str, list[str]] = {
         r"\bequip\b",
         r"attach\s+[^\n.]{0,30}to\s+target\s+creature",
     ],
+    "commander_damage_death": MECHANICAL_TAG_PATTERNS["payoff_on_cmd_damage_death"],
 }
 
 # Structured CONSUMES patterns: card triggers on / pays off / needs this event
@@ -788,6 +808,8 @@ CONSUMES_PATTERNS: dict[str, list[str]] = {
     "life_gain": [
         r"whenever\s+you\s+gain\s+life",
         r"for\s+each\s+1\s+life\s+you\s+gained",
+        r"if\s+you\s+gained\s+life\s+this\s+turn",
+        r"life\s+you\s+gained",
     ],
     "life_loss_opponent": [
         r"whenever\s+an\s+opponent\s+loses\s+life",
@@ -888,6 +910,9 @@ CONSUMES_PATTERNS: dict[str, list[str]] = {
         r"whenever\s+an?\s+(?:equipment|aura)\s+(?:enters|is\s+attached)",
         r"equipped\s+creature",
     ],
+    "commander_damage_death": [
+        r"whenever\s+a\s+creature\s+(?:dealt\s+damage|damaged)\s+by\s+(?:~|this\s+creature)\s+this\s+turn\s+dies",
+    ],
 }
 
 # Precompile ontology regexes once at module import for speed
@@ -949,6 +974,27 @@ def is_spell_redirect_search_commander(cmd_vec: CardVector) -> bool:
         "whenever you cast" in o
         and "same name" in o
         and ("search your graveyard" in o or "search your library" in o)
+    )
+
+
+def is_cmd_damage_death_commander(cmd_vec: CardVector) -> bool:
+    """Return True for commanders that trigger when a creature dealt damage by them dies."""
+    return "commander_damage_death" in cmd_vec.consumes
+
+
+def has_triggered_lifegain_output(cmd_vec: CardVector) -> bool:
+    """Return True when a card has a repeatable triggered lifegain output (excludes keyword-only lifelink and once-per-turn triggers)."""
+    o = cmd_vec.oracle_text
+    if "life_gain" not in cmd_vec.produces:
+        return False
+    if not re.search(
+        r"(?:whenever|at\s+the\s+beginning)[^\n.]*you\s+gain\s+(?:(?:\d+|x)\s+life|life\s+equal\s+to|that\s+much\s+life)",
+        o,
+    ):
+        return False
+    return not any(
+        lim in o
+        for lim in ("first time this ability", "first time each turn", "triggers only once each turn", "once each turn", "once per turn")
     )
 
 
@@ -1112,7 +1158,8 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
     raw_subtypes = {str(s).lower() for s in (card.get("subtypes") or []) if s}
     tribes: set[str] = {s for s in raw_subtypes if s not in GENERIC_TRIBAL_EXCLUDES and len(s) > 2}
 
-    # Normalize self-references with word boundaries (e.g. "When Junji, the Midnight Sky dies" -> "When ~ dies")
+    # Normalize self-references with word boundaries (e.g. "When Junji, the Midnight Sky dies" -> "When ~ dies",
+    # and legendary first-word references without commas like "Zurgo Helmsmasher" -> "Zurgo")
     clean_oracle = re.sub(r"\([^)]*\)", "", oracle)
     norm_oracle = clean_oracle
     if name:
@@ -1123,6 +1170,28 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
             short_name = name_lc.split(",", 1)[0].strip()
             if len(short_name) >= 4:
                 norm_oracle = re.sub(r"\b" + re.escape(short_name) + r"\b", "~", norm_oracle)
+        elif "legendary" in type_line and ("creature" in type_line or "planeswalker" in type_line):
+            parts = name_lc.split()
+            first_word = parts[0].strip(" ,") if parts else ""
+            if (
+                len(first_word) >= 4
+                and first_word not in raw_subtypes
+                and first_word not in {
+                    "the", "lord", "lady", "king", "queen", "master", "captain",
+                    "doctor", "general", "grand", "high", "dark", "iron", "blood",
+                    "shadow", "elder", "great", "first", "saint", "arch",
+                    "hand", "life", "mana", "land", "card", "turn", "draw",
+                    "sliver", "commander", "token", "spell", "grave", "target",
+                    "damage", "creature", "artifact", "counter", "exile", "ancient",
+                }
+            ):
+                norm_oracle = re.sub(
+                    r"(?<!\ba )(?<!\ban )(?<!\ball )(?<!\beach )(?<!\bother )(?<!\btarget )\b"
+                    + re.escape(first_word)
+                    + r"\b(?!\s+(?:creature|card|spell|permanent|token)s?\b)",
+                    "~",
+                    norm_oracle,
+                )
 
     is_opponent_only_mill = bool(
         re.search(r"\b(?:target\s+opponent|each\s+opponent|opponents?)\s+mills?\b", clean_oracle)
@@ -1191,6 +1260,31 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
         produces["graveyard_reanimate"] = max(produces.get("graveyard_reanimate", 0.0), 2.0)
     if "payoff_on_death" in tags:
         consumes["creature_dies"] = max(consumes.get("creature_dies", 0.0), 2.0)
+    if "commander_damage_death" in consumes:
+        consumes["commander_damage_death"] = 1.5
+    if "payoff_on_lifegain" in tags:
+        # Exclude draft-chaff temporary combat-keyword/stat triggers until end of turn
+        # unless the card also carries a genuine lifegain payoff clause.
+        has_only_temp_kw = bool(
+            re.search(
+                r"whenever\s+you\s+gain\s+life,\s*(?:~|this\s+creature)\s+"
+                r"(?:gains?\s+(?:flying|deathtouch|menace|first\s+strike|double\s+strike|vigilance|lifelink|trample|haste|indestructible|reach|hexproof|ward)"
+                r"(?:\s+and\s+(?:flying|deathtouch|menace|first\s+strike|double\s+strike|vigilance|lifelink|trample|haste|indestructible|reach|hexproof|ward))?"
+                r"|gets\s+\+\d+/\+\d+)\s+until\s+end\s+of\s+turn",
+                norm_oracle,
+            )
+        )
+        has_real_lg_clause = bool(
+            re.search(
+                r"(?:\+1/\+1\s+counters?|add\s+\{|\b(?:loses?|damage|draws?|tokens?|return|exile|sacrifice|win\s+the\s+game|scry|surveil|proliferate|untap|clue|food|treasure|counters?|mana)\b)",
+                norm_oracle,
+            )
+        )
+        if has_only_temp_kw and not has_real_lg_clause:
+            tags.discard("payoff_on_lifegain")
+            consumes.pop("life_gain", None)
+        else:
+            consumes["life_gain"] = max(consumes.get("life_gain", 0.0), 1.5)
     if "payoff_on_discard" in tags:
         consumes["card_discard_opponent"] = max(consumes.get("card_discard_opponent", 0.0), 1.5)
         if "you discard" in oracle or "madness" in oracle or "you cycle" in oracle:
@@ -1428,7 +1522,7 @@ def score_commander_payoff_alignment(
         bonus += 75.0
         notes.append(f"Hand-size / card-draw payoff aligned with {cmd_vec.name}")
 
-    # 8. Lifegain payoff (tightened to real lifegain-payoff commanders)
+    # 8. Lifegain payoff (real lifegain-payoff commanders or commanders with repeatable triggered lifegain output)
     cmd_cares_life = (
         "whenever you gain life" in cmd_o
         or "for each 1 life you gained" in cmd_o
@@ -1438,6 +1532,14 @@ def score_commander_payoff_alignment(
     if cmd_cares_life and "payoff_on_lifegain" in cand_vec.tags:
         bonus += 70.0
         notes.append(f"Repeatable lifegain payoff triggered by {cmd_vec.name}")
+    elif has_triggered_lifegain_output(cmd_vec) and "payoff_on_lifegain" in cand_vec.tags:
+        bonus += 20.0
+        notes.append(f"Secondary lifegain payoff triggered by {cmd_vec.name}")
+
+    # 8b. Commander-dealt-damage death trigger enablers (deathtouch grants, lure, commander-damages-creatures, extra combats)
+    if is_cmd_damage_death_commander(cmd_vec) and "payoff_on_cmd_damage_death" in cand_vec.tags:
+        bonus += 40.0
+        notes.append(f"Enables creatures dealt damage by {cmd_vec.name} to die and fire its trigger")
 
     # 9. Token payoff (Sekki, Sek'Kuar, Krenko, Wilhelt, Xyris)
     cmd_cares_tokens = "token_created" in cmd_vec.outputs or ("token" in cmd_o and "create" in cmd_o)
@@ -1753,6 +1855,7 @@ _EVENT_EDGE_WEIGHTS: dict[str, float] = {
     "planeswalker_loyalty": 2.0,
     "equipment_attach": 1.8,
     "mana_ramp": 0.9,
+    "commander_damage_death": 1.9,
 }
 
 
@@ -2022,22 +2125,36 @@ def compute_marginal_graph_gain(
     # Redundancy penalty: gently discourages oversaturating a single non-tribal, non-core event
     if core_events is None:
         core_events = set(cmd_vec.consumes.keys()) | (set(cmd_vec.produces.keys()) - cmd_vec.innate_produces)
-    redundancy_drag = 0.0
+    base_drag = 0.0
+    extra_drag = 0.0
+    red_scale = (redundancy_weight / 0.55) if redundancy_weight > 0.0 else 0.0
+    is_secondary_lg_cmd = (
+        "life_gain" not in cmd_vec.consumes
+        and has_triggered_lifegain_output(cmd_vec)
+    )
     for ev, prod_w in cand_vec.produces.items():
         if ev in cand_vec.innate_produces or ev == "mana_ramp" or ev.startswith("tribal:"):
             continue
         sat = deck_produces.get(ev, 0.0)
-        thresh = 14.0 if ev in core_events else 8.0
-        if sat > thresh:
-            redundancy_drag += min(1.0, prod_w) * (sat - thresh) * redundancy_weight
+        if ev == "commander_damage_death":
+            if sat > 4.5:
+                extra_drag += min(1.5, prod_w) * (sat - 4.5) * 12.0 * red_scale
+        else:
+            thresh = 14.0 if ev in core_events else 8.0
+            if sat > thresh:
+                base_drag += min(1.0, prod_w) * (sat - thresh) * redundancy_weight
     for ev, cons_w in cand_vec.consumes.items():
         if ev == "mana_ramp" or ev.startswith("tribal:"):
             continue
         sat = deck_consumes.get(ev, 0.0)
-        thresh = 14.0 if ev in core_events else 8.0
-        if sat > thresh:
-            redundancy_drag += min(1.0, cons_w) * (sat - thresh) * redundancy_weight
-    redundancy_drag = min(18.0, redundancy_drag)
+        if ev == "life_gain" and is_secondary_lg_cmd:
+            if sat > 2.5:
+                extra_drag += min(1.5, cons_w) * (sat - 2.5) * 18.0 * red_scale
+        else:
+            thresh = 14.0 if ev in core_events else 8.0
+            if sat > thresh:
+                base_drag += min(1.0, cons_w) * (sat - thresh) * redundancy_weight
+    redundancy_drag = min(18.0, base_drag) + min(95.0, extra_drag)
 
     # Cap deck_gain so commander-directed plan always stays primary over generic deck echo
     deck_gain = min(90.0, deck_gain)
