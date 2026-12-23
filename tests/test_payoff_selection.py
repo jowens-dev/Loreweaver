@@ -954,7 +954,7 @@ def test_topdeck_saboteur_and_archetype_coverage():
     """Verify topdeck_library_manip and combat_damage_to_player (saboteur) ontology events,
     strict near-miss exclusions, thin ultra_budget floor sizing, and archetype floor expansion.
     """
-    assert len(synergy_engine.ONTOLOGY_EVENTS) == 48
+    assert len(synergy_engine.ONTOLOGY_EVENTS) == 49
     assert "topdeck_library_manip" in synergy_engine.ONTOLOGY_EVENTS
     assert "combat_damage_to_player" in synergy_engine.ONTOLOGY_EVENTS
 
@@ -1073,5 +1073,99 @@ def test_topdeck_saboteur_and_archetype_coverage():
         # 6. Thin-pool ultra_budget floor path exercises ARCHETYPE_FLOOR_MIN_UB cleanly
         nek_ub = deck_builder.build_deck(conn=conn, commander_name="Nekusar, the Mindrazer", bracket=2, budget="ultra_budget", house_rules=["no_combos"])
         _assert_legal_budget_deck(nek_ub, set(nek_ub["commander"]["color_identity"]), max_price=50.0)
+    finally:
+        conn.close()
+
+
+def test_copy_clone_tymna_aura_and_vanilla_honesty():
+    """Verify copy_clone_effects (with exclusions), Tymna saboteur consumer wording,
+    Bruna/Light-Paws Aura density & coherence, and honest vanilla/zero-event metadata.
+    """
+    assert "copy_clone_effects" in synergy_engine.ONTOLOGY_EVENTS
+    conn = db.get_connection()
+    try:
+        # 1. copy_clone_effects producers & consumers
+        for cp in ("Clone", "Spark Double", "Sakashima of a Thousand Faces", "Esix, Fractal Bloom", "Riku of Two Reflections", "Orvar, the All-Form", "Rite of Replication", "Twinflame", "Lithoform Engine"):
+            row = db.get_card_by_name(conn, cp)
+            assert row is not None, f"Missing {cp}"
+            vec = synergy_engine.compile_card_vector(row)
+            assert "copy_clone_effects" in vec.produces, f"{cp} should produce copy_clone_effects"
+            assert "copy_clone_producer" in vec.tags
+
+        for cc in ("Sakashima of a Thousand Faces", "Veyran, Voice of Duality"):
+            vec = synergy_engine.compile_card_vector(db.get_card_by_name(conn, cc))
+            assert "copy_clone_effects" in vec.consumes, f"{cc} should consume copy_clone_effects"
+
+        # Exclusions: copy-ability-only cards, pure opponent-control theft, and synthetic bypass tests
+        for bad in ("Rings of Brighthearth", "Illusionist's Bracers", "Gogo, Master of Mimicry", "Strionic Resonator", "Agent of Treachery", "Control Magic"):
+            row = db.get_card_by_name(conn, bad)
+            assert row is not None, f"Missing {bad}"
+            vec = synergy_engine.compile_card_vector(row)
+            assert "copy_clone_effects" not in vec.produces, f"{bad} should NOT produce copy_clone_effects"
+
+        # Non-vacuous opponent-copy theft exclusion (matches copy_clone_producer regex before guard)
+        synth_theft = {
+            "name": "Synthetic Theft Clone",
+            "type_line": "Instant",
+            "cmc": 3.0,
+            "oracle_text": "Create a token that's a copy of target nonlegendary creature an opponent controls.",
+            "subtypes": [],
+            "keywords": [],
+        }
+        assert "copy_clone_effects" not in synergy_engine.compile_card_vector(synth_theft).produces
+
+        # Non-Aura exclusion & negative Aura exclusion from equipment_attach
+        for bad_aura in ("Pacifism", "Darksteel Mutation", "Wild Growth", "Curse of Opulence"):
+            arow = db.get_card_by_name(conn, bad_aura)
+            if arow is not None:
+                assert synergy_engine.is_positive_aura(arow) is False, f"{bad_aura} should NOT be a positive Voltron Aura"
+                assert "equipment_attach" not in synergy_engine.compile_card_vector(arow).produces
+
+        # Generic token doublers must NOT be tagged as copy/clone payoffs
+        for td in ("Parallel Lives", "Anointed Procession"):
+            trow = db.get_card_by_name(conn, td)
+            if trow is not None:
+                assert "payoff_on_copy_clone" not in synergy_engine.compile_card_vector(trow).tags
+
+        # 2. Tymna the Weaver saboteur consumer wording
+        tymna_row = db.get_card_by_name(conn, "Tymna the Weaver")
+        tymna_vec = synergy_engine.compile_card_vector(tymna_row)
+        assert "combat_damage_to_player" in tymna_vec.consumes
+        assert synergy_engine.is_saboteur_commander(tymna_vec) is True
+        assert "combat_damage_to_player" in deck_builder.detect_commander_archetypes(tymna_row, cmd_vec=tymna_vec)
+
+        tymna_deck = deck_builder.build_deck(conn=conn, commander_name="Tymna the Weaver", bracket=3, budget="budget", house_rules=["no_combos"])
+        _assert_legal_budget_deck(tymna_deck, set(tymna_deck["commander"]["color_identity"]), max_price=100.0)
+        assert tymna_deck["coherence"]["event_balance"]["combat_damage_to_player"]["producers"] >= 5
+
+        # 3. Bruna & Light-Paws Aura density, pure aura_voltron (no false equipment_voltron), and high coherence
+        for aura_cmd in ("Bruna, Light of Alabaster", "Light-Paws, Emperor's Voice"):
+            a_row = db.get_card_by_name(conn, aura_cmd)
+            a_arch = deck_builder.detect_commander_archetypes(a_row)
+            assert "aura_voltron" in a_arch, f"{aura_cmd} missing aura_voltron"
+            assert "equipment_voltron" not in a_arch, f"{aura_cmd} should not false-trigger equipment_voltron"
+            a_deck = deck_builder.build_deck(conn=conn, commander_name=aura_cmd, bracket=3, budget="budget", house_rules=["no_combos"])
+            _assert_legal_budget_deck(a_deck, set(a_deck["commander"]["color_identity"]), max_price=100.0)
+            aura_count = sum(1 for c in _all_deck_cards(a_deck) if synergy_engine.is_positive_aura(c))
+            assert aura_count >= 14, f"{aura_cmd} only has {aura_count} positive Auras (expected >= 14)"
+            assert a_deck["coherence"]["coherence_pct"] >= 60.0, f"{aura_cmd} coherence too low: {a_deck['coherence']['coherence_pct']}%"
+
+        # 4. Copy/clone live build (Esix & Sakashima)
+        for copy_cmd in ("Esix, Fractal Bloom", "Sakashima of a Thousand Faces"):
+            c_deck = deck_builder.build_deck(conn=conn, commander_name=copy_cmd, bracket=3, budget="budget", house_rules=["no_combos"])
+            _assert_legal_budget_deck(c_deck, set(c_deck["commander"]["color_identity"]), max_price=100.0)
+            assert c_deck["coherence"]["event_balance"]["copy_clone_effects"]["producers"] >= 5
+
+        # 5. Vanilla & unmodeled commander UI honesty (Isamaru, Lady Orca, Kelsien)
+        for van_cmd in ("Isamaru, Hound of Konda", "Lady Orca"):
+            v_deck = deck_builder.build_deck(conn=conn, commander_name=van_cmd, bracket=3, budget="budget", house_rules=["no_combos"])
+            assert v_deck["coherence"]["coherence_status"] == "vanilla_generic"
+            assert v_deck["coherence"]["is_generic_commander"] is True
+            assert "Commander-specific triggered abilities" not in v_deck["win_con_execution"]
+            assert "no commander-specific triggered abilities" in v_deck["win_con_execution"].lower()
+        kelsien_deck = deck_builder.build_deck(conn=conn, commander_name="Kelsien, the Plague", bracket=3, budget="budget", house_rules=["no_combos"])
+        assert kelsien_deck["coherence"]["coherence_status"] == "unmodeled_commander"
+        assert kelsien_deck["coherence"]["is_generic_commander"] is True
+        assert "niche/unmodeled mechanics" in kelsien_deck["engine_dossier"]["catalyst"].lower()
     finally:
         conn.close()

@@ -21,11 +21,11 @@ from typing import Any
 try:
     from scripts.math_utils import hypergeometric_cdf_ge, calculate_joint_consistency
     from scripts import db
-    from scripts.synergy_engine import compute_plan_coherence
+    from scripts.synergy_engine import compile_card_vector, compute_plan_coherence
 except ImportError:
     from math_utils import hypergeometric_cdf_ge, calculate_joint_consistency
     import db
-    from synergy_engine import compute_plan_coherence
+    from synergy_engine import compile_card_vector, compute_plan_coherence
 
 # Classifiers for operational roles
 RAMP_REGEX = re.compile(
@@ -136,8 +136,28 @@ def detect_resource_profile(commander: dict[str, Any] | None) -> dict[str, Any]:
             "payoff": "Incremental board advantage"
         }
 
-    oracle = (commander.get("oracle_text") or "").lower()
+    oracle = re.sub(r"\([^)]*\)", "", (commander.get("oracle_text") or "").lower()).strip()
     name = commander.get("name", "")
+
+    if not oracle:
+        return {
+            "engine_type": f"{name} Vanilla / Generic Goodstuff",
+            "catalyst": "No commander-specific triggered abilities — curve-efficient creature deployment",
+            "yield": "Consistent mana curve, card draw, and independent role cards",
+            "payoff": "Generic combat pressure and standalone finishers"
+        }
+
+    # Check whether the commander's oracle text maps to any ontology event in the synergy graph
+    # BEFORE substring fallbacks so unmodeled commanders (e.g., Kelsien) stay honest.
+    cv = compile_card_vector(commander)
+    has_graph_events = bool(set(cv.produces.keys()) - cv.innate_produces) or bool(cv.consumes)
+    if not has_graph_events:
+        return {
+            "engine_type": f"{name} Standalone / Niche Commander",
+            "catalyst": "Commander uses niche/unmodeled mechanics — deck relies on independent role cards",
+            "yield": "Curve-efficient ramp, card advantage, and board presence",
+            "payoff": "Combat pressure, value accumulation, and format staples"
+        }
 
     if "adds {c}{c}" in oracle or "colorless mana" in oracle:
         return {

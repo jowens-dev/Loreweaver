@@ -272,6 +272,33 @@ MECHANICAL_TAG_PATTERNS: dict[str, list[str]] = {
         r"for\s+each\s+1\s+life\s+you\s+gained",
         r"if\s+you\s+gained\s+life\s+this\s+turn",
     ],
+    "copy_clone_producer": [
+        r"tokens?\s+that(?:'s\s+a|\s+are)\s+cop(?:y|ies)\s+of\b",
+        r"\benter[s]?\s+(?:the\s+battlefield\s+)?as\s+a\s+copy\s+of\b",
+        r"\bbecome[s]?\s+a\s+copy\s+of\b",
+        r"\bcopy\s+target\s+(?:instant|sorcery|spell|permanent|creature|artifact|enchantment)\b",
+        r"\bcopy\s+that\s+(?:instant|sorcery|spell|permanent|creature|artifact|enchantment)\b",
+        r"\bpopulate\b",
+    ],
+    "payoff_on_copy_clone": [
+        r"the\s+\"legend\s+rule\"\s+doesn'?t\s+apply",
+        r"except\s+it\s+isn'?t\s+legendary|except\s+it'?s\s+not\s+legendary|isn'?t\s+legendary\s+if",
+        r"whenever\s+you\s+(?:cast\s+or\s+)?copy\s+(?:an?\s+|one\s+or\s+more\s+)?(?:instant|sorcery|spell)",
+        r"\bmagecraft\b",
+        r"if\s+you\s+(?:would\s+copy\s+a\s+spell|casting\s+or\s+copying\s+an\s+instant\s+or\s+sorcery)",
+        r"each\s+token\s+you\s+control\s+becomes\s+a\s+copy",
+    ],
+    "payoff_on_aura": [
+        r"whenever\s+an\s+aura\s+(?:you\s+control\s+)?(?:enters|is\s+put\s+into\s+your\s+graveyard)",
+        r"whenever\s+you\s+cast\s+an?\s+(?:aura|enchantment)\s+spell",
+        r"\bconstellation\b",
+        r"for\s+each\s+(?:aura|enchantment)\s+(?:you\s+control|attached\s+to)",
+        r"aura\s+spells?\s+you\s+cast\s+cost\s+\{\d+\}\s+less",
+        r"aura\s+and\s+equipment\s+spells?\s+you\s+cast\s+cost\s+\{\d+\}\s+less",
+        r"return\s+[^\n.]{0,35}\baura\s+cards?\s+from\s+your\s+graveyard",
+        r"search\s+your\s+library\s+for\s+[^\n.]{0,30}\baura\s+card",
+        r"enchanted\s+creature",
+    ],
     "payoff_on_topdeck": [
         r"(?:play|cast)\s+[^\n.]{0,45}\bfrom\s+the\s+top\s+of\s+your\s+library",
         r"whenever\s+you\s+scry\b",
@@ -413,7 +440,7 @@ class CardVector:
     innate_outputs: set[str] = field(default_factory=set)
     is_permanent: bool = False
     is_repeatable: bool = False
-    # v2 Producer/Consumer Graph Ontology fields (48 structured event types)
+    # v2 Producer/Consumer Graph Ontology fields (49 structured event types)
     produces: dict[str, float] = field(default_factory=dict)
     consumes: dict[str, float] = field(default_factory=dict)
     innate_produces: set[str] = field(default_factory=set)
@@ -422,7 +449,7 @@ class CardVector:
 
 
 # =============================================================================
-# Loreweaver Synergy Engine v2: 48-Event Producer / Consumer Tag Ontology
+# Loreweaver Synergy Engine v2: 49-Event Producer / Consumer Tag Ontology
 # =============================================================================
 
 ONTOLOGY_EVENTS: list[str] = [
@@ -474,6 +501,7 @@ ONTOLOGY_EVENTS: list[str] = [
     "commander_damage_death",
     "topdeck_library_manip",
     "combat_damage_to_player",
+    "copy_clone_effects",
 ]
 
 EVENT_LABELS: dict[str, str] = {
@@ -525,6 +553,7 @@ EVENT_LABELS: dict[str, str] = {
     "commander_damage_death": "commander-damage death",
     "topdeck_library_manip": "topdeck/library manipulation",
     "combat_damage_to_player": "combat-damage-to-player (saboteur)",
+    "copy_clone_effects": "copy/clone effects",
 }
 
 # Generic subtypes that should NOT auto-form tribal edges unless commander explicitly cares
@@ -739,6 +768,7 @@ PRODUCES_PATTERNS: dict[str, list[str]] = {
     "commander_damage_death": MECHANICAL_TAG_PATTERNS["payoff_on_cmd_damage_death"],
     "topdeck_library_manip": MECHANICAL_TAG_PATTERNS["topdeck_enabler"],
     "combat_damage_to_player": MECHANICAL_TAG_PATTERNS["payoff_on_saboteur"],
+    "copy_clone_effects": MECHANICAL_TAG_PATTERNS["copy_clone_producer"],
 }
 
 # Structured CONSUMES patterns: card triggers on / pays off / needs this event
@@ -955,7 +985,11 @@ CONSUMES_PATTERNS: dict[str, list[str]] = {
         r"whenever\s+(?:~|this\s+creature|your\s+commander|a\s+commander\s+you\s+control|equipped\s+creature|enchanted\s+creature)\s+deals?\s+combat\s+damage\s+to\s+(?:a\s+player|an\s+opponent)",
         r"whenever\s+(?:one\s+or\s+more|a)\s+(?:[a-z]+\s+)?(?:creatures?|[a-z]+)\s+you\s+control\s+deals?\s+combat\s+damage\s+to\s+(?:a\s+player|an\s+opponent)",
         r"whenever\s+a\s+creature\s+deals?\s+combat\s+damage\s+to\s+one\s+of\s+your\s+opponents",
+        r"\bopponents?\s+(?:that|who)\s+were\s+dealt\s+combat\s+damage(?:\s+this\s+turn)?",
+        r"\beach\s+opponent\s+(?:that\s+was\s+|who\s+was\s+)?dealt\s+combat\s+damage\b",
+        r"\bconnected\s+with\s+(?:a\s+player|an\s+opponent)\b",
     ],
+    "copy_clone_effects": MECHANICAL_TAG_PATTERNS["payoff_on_copy_clone"],
 }
 
 # Precompile ontology regexes once at module import for speed
@@ -1042,6 +1076,50 @@ def is_topdeck_commander(cmd_vec: CardVector) -> bool:
 def is_saboteur_commander(cmd_vec: CardVector) -> bool:
     """Return True for commanders with saboteur ('deals combat damage to a player/opponent') triggers."""
     return "combat_damage_to_player" in cmd_vec.consumes
+
+
+def is_copy_clone_commander(cmd_vec: CardVector) -> bool:
+    """Return True for commanders that clone permanents, create token copies, copy spells, or bypass the legend rule."""
+    return (
+        "copy_clone_effects" in cmd_vec.produces
+        or (
+            "copy_clone_effects" in cmd_vec.consumes
+            and bool(re.search(
+                r"(?:legend\s+rule|isn'?t\s+legendary|not\s+legendary|copy\s+target|copying\s+an\s+instant|becomes?\s+a\s+copy|tokens?\s+that(?:'s|\s+are)\s+cop(?:y|ies)|populate)",
+                cmd_vec.oracle_text,
+            ))
+        )
+    )
+
+
+def is_aura_commander(cmd_vec: CardVector) -> bool:
+    """Return True for commanders whose rules text specifically centers on Auras or enchanted creatures."""
+    o = cmd_vec.oracle_text
+    if re.search(r"\bnot\s+an?\s+aura\b", o) and not re.search(r"\baura\s+(?:card|spell|you\s+control|on\s+the\s+battlefield|attached)", o):
+        return False
+    return bool(re.search(r"(?<!non-)\bauras?\b|\benchanted\s+creature\b", o))
+
+
+def is_positive_aura(card: dict[str, Any]) -> bool:
+    """Return True for constructive Aura cards (excludes Curses, land ramp Auras, graveyard Auras, and Pacifism-style removal)."""
+    tl = str(card.get("type_line") or "").lower()
+    subtypes = [str(s).lower() for s in (card.get("subtypes") or [])]
+    if "aura" not in subtypes and "aura" not in tl:
+        return False
+    if "curse" in subtypes or "curse" in tl:
+        return False
+    o = re.sub(r"\([^)]*\)", "", str(card.get("oracle_text") or "").lower())
+    if not re.search(r"\benchant\s+(?:creature|permanent|artifact\s+or\s+creature|nonland\s+permanent)\b", o):
+        return False
+    if re.search(r"\benchant\s+creature\s+card\s+in\s+a\s+graveyard\b", o):
+        return False
+    if re.search(
+        r"(?:can'?t\s+attack\s+or\s+block|can'?t\s+attack\b|doesn'?t\s+untap|loses?\s+all\s+abilities|"
+        r"is\s+a\s+colorless\s+[^\n.]{0,25}land|base\s+power\s+and\s+toughness\s+0/1|base\s+power\s+and\s+toughness\s+1/1\b)",
+        o,
+    ):
+        return False
+    return True
 
 
 def has_triggered_lifegain_output(cmd_vec: CardVector) -> bool:
@@ -1345,6 +1423,47 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
     if "topdeck_library_manip" in consumes:
         consumes["topdeck_library_manip"] = max(consumes.get("topdeck_library_manip", 0.0), 1.5)
     # Keep directional tags strictly aligned with stripped-reminder produces/consumes
+    # Copy/clone exclusions: exclude copy-ability-only cards and opponent-only copy theft
+    if "copy_clone_effects" in produces:
+        is_ability_copy_only = bool(
+            re.search(r"\bcopy\s+(?:that|target)\s+(?:activated\s+|triggered\s+)?(?:activated\s+or\s+triggered\s+)?abilit(?:y|ies)\b", norm_oracle)
+        ) and not re.search(
+            r"\b(?:copy\s+(?:target|that)\s+(?:instant|sorcery|spell|permanent|creature|artifact|enchantment)|tokens?\s+that(?:'s\s+a|\s+are)\s+cop(?:y|ies)|enter[s]?\s+(?:the\s+battlefield\s+)?as\s+a\s+copy|become[s]?\s+a\s+copy|\bpopulate\b)",
+            norm_oracle,
+        )
+        is_opponent_copy_theft = bool(
+            re.search(
+                r"\bcopy\s+of\s+(?:a|an|target)\s+(?:(?:non\w+|other|legendary|instant\s+or\s+sorcery)\s+)*"
+                r"(?:creature|permanent|artifact|enchantment|spell)\s+"
+                r"(?:an\s+opponent|your\s+opponents?|opponents?|that\s+player)\s+(?:controls?|owns?)",
+                norm_oracle,
+            )
+        ) and not re.search(
+            r"\bcopy\s+of\s+(?:any|a|an|target)\s+(?:(?:non\w+|other|legendary)\s+)*(?:creature|permanent|artifact|enchantment|spell)"
+            r"(?!\s+(?:an\s+opponent|your\s+opponents?|opponents?|that\s+player)\s+(?:controls?|owns?))",
+            norm_oracle,
+        )
+        if is_ability_copy_only or is_opponent_copy_theft:
+            produces.pop("copy_clone_effects", None)
+    if "copy_clone_effects" in produces:
+        produces["copy_clone_effects"] = max(produces["copy_clone_effects"], 1.4)
+    if "copy_clone_effects" in consumes:
+        consumes["copy_clone_effects"] = max(consumes["copy_clone_effects"], 1.3)
+    if "copy_clone_effects" not in produces:
+        tags.discard("copy_clone_producer")
+    if "copy_clone_effects" not in consumes:
+        tags.discard("payoff_on_copy_clone")
+    # Only constructive creature-buff Auras produce equipment_attach (excludes Curses, land Auras, and Pacifism removal)
+    if is_positive_aura(card):
+        produces["equipment_attach"] = max(produces.get("equipment_attach", 0.0), 1.2)
+    if bool(re.search(r"(?<!non-)\bauras?\b|\benchanted\s+creature\b", norm_oracle)) and not (
+        re.search(r"\bnot\s+an?\s+aura\b", norm_oracle)
+        and not re.search(r"\baura\s+(?:card|spell|you\s+control|on\s+the\s+battlefield|attached)", norm_oracle)
+    ):
+        if "enchantment" not in type_line or "aura" not in raw_subtypes:
+            consumes["equipment_attach"] = max(consumes.get("equipment_attach", 0.0), 1.5)
+            if re.search(r"whenever\s+you\s+cast|aura\s+spells?\s+you\s+cast", norm_oracle):
+                consumes["enchantment_cast"] = max(consumes.get("enchantment_cast", 0.0), 1.2)
     if "combat_damage_to_player" not in produces:
         tags.discard("payoff_on_saboteur")
     if "topdeck_library_manip" not in produces:
@@ -1411,7 +1530,7 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
             consumes["creature_cast"] = max(consumes.get("creature_cast", 0.0), 1.5)
     if "planeswalker" in type_line:
         produces["planeswalker_loyalty"] = max(produces.get("planeswalker_loyalty", 0.0), 1.5)
-    if "equipment" in type_line or "aura" in type_line:
+    if "equipment" in type_line:
         produces["equipment_attach"] = max(produces.get("equipment_attach", 0.0), 1.0)
     # Tribal complementarity: creature subtypes produce tribal:<t> ONLY for explicit tribal consumers
     # (never forms similarity loops between two vanilla creatures of the same type)
@@ -1751,6 +1870,21 @@ def score_commander_payoff_alignment(
         bonus += 30.0
         notes.append(f"Helps {cmd_vec.name} connect for combat-damage triggers")
 
+    # 23. Copy / clone synergy (directional between copy/clone producers & legend-rule/token/magecraft payoffs)
+    if is_copy_clone_commander(cmd_vec):
+        if "copy_clone_effects" in cand_vec.produces and "copy_clone_producer" in cand_vec.tags:
+            bonus += 35.0
+            notes.append(f"Copies/clones permanents or spells to amplify {cmd_vec.name}")
+        if "copy_clone_effects" in cand_vec.consumes and "payoff_on_copy_clone" in cand_vec.tags:
+            bonus += 30.0
+            notes.append(f"Pays off copy/clone triggers from {cmd_vec.name}")
+
+    # 24. Aura / Voltron commander alignment (actual Auras & Aura payoffs)
+    if is_aura_commander(cmd_vec):
+        if "aura" in (cand_vec.type_line or "").lower() or "payoff_on_aura" in cand_vec.tags:
+            bonus += 40.0
+            notes.append(f"Aura/enchantment synergy fueling {cmd_vec.name}")
+
     return (bonus, notes)
 
 
@@ -1961,6 +2095,7 @@ _EVENT_EDGE_WEIGHTS: dict[str, float] = {
     "commander_damage_death": 1.9,
     "topdeck_library_manip": 1.9,
     "combat_damage_to_player": 1.9,
+    "copy_clone_effects": 2.0,
 }
 
 
@@ -2351,6 +2486,8 @@ def compute_plan_coherence(
     if not commander:
         return {
             "coherence_pct": 0.0,
+            "coherence_status": "normal",
+            "is_generic_commander": False,
             "direct_commander_edges_pct": 0.0,
             "connected_count": 0,
             "nonland_count": 0,
@@ -2419,6 +2556,8 @@ def compute_plan_coherence(
     if not nonlands:
         return {
             "coherence_pct": 0.0,
+            "coherence_status": "normal",
+            "is_generic_commander": False,
             "direct_commander_edges_pct": 0.0,
             "connected_count": 0,
             "nonland_count": 0,
@@ -2501,8 +2640,25 @@ def compute_plan_coherence(
     total_n = len(nonlands)
     conn_n = len(connected_idx)
     direct_n = len(direct_idx)
+    # Classify commander plan status so vanilla / zero-event commanders don't look like broken 0.0% builds
+    cmd_has_text = any(bool(str(c.get("oracle_text") or "").strip()) for c in all_cmd_objs)
+    cmd_has_events = any(
+        bool(set(cv.produces.keys()) - cv.innate_produces) or bool(cv.consumes)
+        for cv in cmd_vecs
+    )
+    if not cmd_has_text:
+        coherence_status = "vanilla_generic"
+        is_generic_cmd = True
+    elif not cmd_has_events:
+        coherence_status = "unmodeled_commander"
+        is_generic_cmd = True
+    else:
+        coherence_status = "normal"
+        is_generic_cmd = False
     return {
         "coherence_pct": round(100.0 * conn_n / total_n, 1),
+        "coherence_status": coherence_status,
+        "is_generic_commander": is_generic_cmd,
         "direct_commander_edges_pct": round(100.0 * direct_n / total_n, 1),
         "connected_count": conn_n,
         "nonland_count": total_n,

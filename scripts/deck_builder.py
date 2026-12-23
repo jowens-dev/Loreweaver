@@ -37,7 +37,10 @@ try:
         compute_plan_coherence,
         has_counter_plan,
         has_triggered_lifegain_output,
+        is_aura_commander,
         is_cmd_damage_death_commander,
+        is_copy_clone_commander,
+        is_positive_aura,
         is_saboteur_commander,
         is_topdeck_commander,
         score_commander_payoff_alignment,
@@ -65,7 +68,10 @@ except ImportError:
         compute_plan_coherence,
         has_counter_plan,
         has_triggered_lifegain_output,
+        is_aura_commander,
         is_cmd_damage_death_commander,
+        is_copy_clone_commander,
+        is_positive_aura,
         is_saboteur_commander,
         is_topdeck_commander,
         score_commander_payoff_alignment,
@@ -1955,6 +1961,101 @@ ARCHETYPE_PAYOFF_STAPLES: dict[str, list[str]] = {
         "Skyshroud Claim",
         "Explosive Vegetation",
     ],
+    "copy_clone_effects": [
+        "Clone",
+        "Clever Impersonator",
+        "Spark Double",
+        "Sakashima of a Thousand Faces",
+        "Sakashima the Impostor",
+        "Phyrexian Metamorph",
+        "Mirror Image",
+        "Flesh Duplicate",
+        "Irenicus's Vile Duplication",
+        "Auton Soldier",
+        "Quantum Misalignment",
+        "Rite of Replication",
+        "Cackling Counterpart",
+        "Quasiduplicate",
+        "Twinflame",
+        "Heat Shimmer",
+        "Electroduplicate",
+        "Jaxis, the Troublemaker",
+        "Brudiclad, Telchor Engineer",
+        "Saheeli Rai",
+        "Twinning Staff",
+        "Double Vision",
+        "Swarm Intelligence",
+        "Mirari",
+        "Expansion // Explosion",
+        "Narset's Reversal",
+        "Helm of the Host",
+        "Blade of Selves",
+        "Sundering Growth",
+        "Druid's Deliverance",
+        "Rootborn Defenses",
+        "Full Flowering",
+        "Second Harvest",
+        "Mirror Box",
+    ],
+    "aura_voltron": [
+        "Kor Spiritdancer",
+        "Sram, Senior Edificer",
+        "Mesa Enchantress",
+        "Setessan Champion",
+        "Eidolon of Blossoms",
+        "Satyr Enchanter",
+        "Danitha Capashen, Paragon",
+        "Transcendent Envoy",
+        "Starnheim Courser",
+        "Hero of Iroas",
+        "Starfield Mystic",
+        "Open the Armory",
+        "Heliod's Pilgrim",
+        "Sovereigns of Lost Alara",
+        "Three Dreams",
+        "Retether",
+        "Mantle of the Ancients",
+        "Open the Vaults",
+        "Light-Paws, Emperor's Voice",
+        "Umbra Mystic",
+        "Danitha, New Benalia's Light",
+        "Karametra's Blessing",
+        "All That Glitters",
+        "Ethereal Armor",
+        "Sage's Reverie",
+        "Battle Mastery",
+        "Eldrazi Conscription",
+        "Steel of the Godhead",
+        "Spirit Mantle",
+        "Unquestioned Authority",
+        "Aqueous Form",
+        "Corrupted Conscience",
+        "Hyena Umbra",
+        "Eel Umbra",
+        "Shielded by Faith",
+        "Timely Ward",
+        "Indestructibility",
+        "Gift of Immortality",
+        "Curator's Ward",
+        "Spectra Ward",
+        "Demonic Embrace",
+        "Unholy Indenture",
+        "Kaya's Ghostform",
+        "Audacity",
+        "Madcap Skills",
+        "Bear Umbra",
+        "Boar Umbra",
+        "Snake Umbra",
+        "Spider Umbra",
+        "Angelic Destiny",
+        "Gryff's Boon",
+        "Rancor",
+        "Ancestral Mask",
+        "Alpha Authority",
+        "Canopy Cover",
+        "Winds of Rath",
+        "Brilliant Restoration",
+    ],
 }
 
 ARCHETYPE_FLOOR_MIN: dict[str, int] = {
@@ -1994,6 +2095,8 @@ ARCHETYPE_FLOOR_MIN: dict[str, int] = {
     "exile_cascade": 4,
     "extra_combat_aggro": 3,
     "mana_big_spells": 3,
+    "copy_clone_effects": 4,
+    "aura_voltron": 5,
 }
 
 # Thin-pool floor overrides applied at ultra_budget ($2.50/card cap) so floors remain achievable
@@ -2031,6 +2134,8 @@ ARCHETYPE_PRIORITY: list[str] = [
     "token_payoff",
     "topdeck_library_manip",
     "combat_damage_to_player",
+    "copy_clone_effects",
+    "aura_voltron",
     "equipment_voltron",
     "planeswalker_superfriends",
     "spellslinger",
@@ -2236,12 +2341,15 @@ def detect_commander_archetypes(
     if is_saboteur_commander(cmd_vec) and not (archetypes & {"death_triggers", "commander_damage_death", "draw_punish_wheels", "evasive_ninjutsu"}):
         archetypes.add("combat_damage_to_player")
 
+    if is_aura_commander(cmd_vec):
+        archetypes.add("aura_voltron")
+
     # --- Part 1: map remaining specific ontology events to real build-around archetypes ---
     non_innate_p = set(cmd_vec.produces.keys()) - cmd_vec.innate_produces
     cons_ev = set(cmd_vec.consumes.keys())
     all_spec_ev = non_innate_p | cons_ev
 
-    if "equipment_attach" in all_spec_ev or "equipment" in pt or "voltron" in pt:
+    if ("equipment_attach" in all_spec_ev and ("equipment" in cmd_o or "equip" in cmd_o)) or "equipment" in pt or "voltron" in pt:
         archetypes.add("equipment_voltron")
 
     if "planeswalker_loyalty" in all_spec_ev or (intents and intents.get("is_planeswalker_theme")):
@@ -2252,6 +2360,10 @@ def detect_commander_archetypes(
         or bool(re.search(r"\bmagecraft\b|whenever\s+you\s+cast\s+(?:an\s+instant|a\s+sorcery|a\s+noncreature|your\s+second\s+spell)", cmd_o))
     ):
         archetypes.add("spellslinger")
+
+    if is_copy_clone_commander(cmd_vec) and "spell_redirect_search" not in archetypes:
+        if "spellslinger" not in archetypes or "copy_clone_effects" in cmd_vec.produces:
+            archetypes.add("copy_clone_effects")
 
     if (
         ({"artifact_cast", "artifact_etb", "artifact_dies", "non_treasure_artifact_token"} & all_spec_ev)
@@ -2561,6 +2673,18 @@ def score_synergy(
     if "combat_damage_to_player" in arch_set and "payoff_on_saboteur" in cand_vec.tags:
         score += 12.0
         matched_archetype = True
+    if "copy_clone_effects" in arch_set and (
+        "copy_clone_producer" in cand_vec.tags or "payoff_on_copy_clone" in cand_vec.tags
+    ):
+        score += 25.0
+        matched_archetype = True
+    if "aura_voltron" in arch_set:
+        if "payoff_on_aura" in cand_vec.tags:
+            score += 45.0
+            matched_archetype = True
+        elif is_positive_aura(card):
+            score += 38.0
+            matched_archetype = True
 
     # 11. Artifacts / Equipment / Voltron (split Equipment vs Artifact; bare type-line gets tiebreaker only, NEVER matched_archetype/+15)
     type_tiebreaker = 0.0
@@ -3242,6 +3366,59 @@ def query_targeted_synergy_candidates(
             t_payoffs, t_creatures = query_tribal_payoffs_and_creatures(conn, allowed_colors, tribe)
             targeted.extend(t_payoffs)
             targeted.extend(t_creatures)
+
+    if "copy_clone_effects" in archetypes:
+        sql = f"""
+            SELECT id, name, name_lower, mana_cost, cmc, type_line, types,
+                   subtypes, colors, color_identity, oracle_text, flavor_text,
+                   set_code, set_type, layout, reprint, keywords, image_url, edhrec_rank,
+                   is_commander, commander_legal
+            FROM cards
+            WHERE color_identity IN ({placeholders})
+              AND commander_legal = 1
+              AND edhrec_rank IS NOT NULL
+              AND (
+                oracle_text LIKE '%token that''s a copy%'
+                OR oracle_text LIKE '%tokens that are copies%'
+                OR oracle_text LIKE '%enter as a copy%'
+                OR oracle_text LIKE '%enters as a copy%'
+                OR oracle_text LIKE '%enter the battlefield as a copy%'
+                OR oracle_text LIKE '%becomes a copy%'
+                OR oracle_text LIKE '%copy target instant%'
+                OR oracle_text LIKE '%copy target sorcery%'
+                OR oracle_text LIKE '%copy target spell%'
+                OR oracle_text LIKE '%copy target permanent%'
+                OR oracle_text LIKE '%copy target creature%'
+                OR oracle_text LIKE '%legend rule%'
+                OR oracle_text LIKE '%Populate%'
+              )
+            ORDER BY edhrec_rank ASC LIMIT 60
+        """
+        cursor.execute(sql, legal_ids)
+        targeted.extend([db.parse_card_row(r) for r in cursor.fetchall()])
+
+    if "aura_voltron" in archetypes:
+        sql = f"""
+            SELECT id, name, name_lower, mana_cost, cmc, type_line, types,
+                   subtypes, colors, color_identity, oracle_text, flavor_text,
+                   set_code, set_type, layout, reprint, keywords, image_url, edhrec_rank,
+                   is_commander, commander_legal
+            FROM cards
+            WHERE color_identity IN ({placeholders})
+              AND commander_legal = 1
+              AND edhrec_rank IS NOT NULL
+              AND (
+                subtypes LIKE '%Aura%'
+                OR oracle_text LIKE '%whenever an aura%'
+                OR oracle_text LIKE '%aura you control%'
+                OR oracle_text LIKE '%aura card%'
+                OR oracle_text LIKE '%aura spell%'
+                OR oracle_text LIKE '%for each aura%'
+              )
+            ORDER BY edhrec_rank ASC LIMIT 80
+        """
+        cursor.execute(sql, legal_ids)
+        targeted.extend([db.parse_card_row(r) for r in cursor.fetchall()])
 
     if "topdeck_library_manip" in archetypes:
         sql = f"""
@@ -4541,6 +4718,16 @@ def build_deck(
 
     # Archetype creature / enabler density quotas (before generic synergy fill; respects budget caps)
     if not cfg["cedh_meta"] and detected_archetypes:
+        # Aura subtype density (Bruna / Light-Paws / Siona / Mazzy: target >= 14 constructive Aura cards)
+        if "aura_voltron" in detected_archetypes:
+            aura_count = sum(1 for c in deck_cards.values() if is_positive_aura(c))
+            for score, card, roles in scored_candidates:
+                if aura_count >= 14 or current_nonlands >= target_nonlands:
+                    break
+                if is_positive_aura(card) and add_card(card, "synergy"):
+                    aura_count += 1
+                    current_nonlands += 1
+
         # Defender density (Arcades: target >= 12 defender creatures)
         if "defender" in detected_archetypes:
             def _is_def(card_obj: dict[str, Any]) -> bool:

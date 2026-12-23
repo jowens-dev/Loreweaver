@@ -1045,47 +1045,66 @@ function App() {
                 )}
 
                 {/* 1b. Plan Coherence & Orphan Diagnostics (Synergy Engine v2) */}
-                {backendAnalysis?.coherence && (
-                  <div className="card" style={{ border: '1px solid rgba(56, 189, 248, 0.4)' }}>
-                    <div className="form-label" style={{ color: '#38bdf8', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                {backendAnalysis?.coherence && (() => {
+                  const coh = backendAnalysis.coherence;
+                  const status = coh.coherence_status || (
+                    Array.isArray(coh.primary_plan_events) && coh.primary_plan_events.length === 0 && coh.coherence_pct === 0
+                      ? 'unmodeled_commander'
+                      : 'normal'
+                  );
+                  const isGenericPlan = status === 'vanilla_generic' || status === 'unmodeled_commander';
+                  const genericLabel = status === 'vanilla_generic'
+                    ? 'Generic Plan (Vanilla Commander)'
+                    : 'Generic Plan (Unmodeled Commander)';
+                  return (
+                  <div className="card" style={{ border: isGenericPlan ? '1px solid rgba(148, 163, 184, 0.4)' : '1px solid rgba(56, 189, 248, 0.4)' }}>
+                    <div className="form-label" style={{ color: isGenericPlan ? 'var(--text-accent)' : '#38bdf8', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                       <span>🕸️ Plan Coherence (Producer / Consumer Graph)</span>
                       <span style={{ fontSize: '0.8rem', color: 'var(--text-white)', fontWeight: 'bold' }}>
-                        {backendAnalysis.coherence.coherence_pct}% connected
+                        {isGenericPlan ? genericLabel : `${coh.coherence_pct}% connected`}
                       </span>
                     </div>
+                    {isGenericPlan ? (
+                      <div style={{ marginTop: '10px', backgroundColor: 'var(--bg-input)', padding: '12px', borderRadius: '8px', fontSize: '0.82rem', color: 'var(--text-accent)', lineHeight: 1.5 }}>
+                        {status === 'vanilla_generic'
+                          ? 'This commander has no rules text to generate graph trigger→payoff edges. Rather than showing a misleading 0% score, this build is tuned as a curve-efficient generic deck (ramp, card draw, removal, and standalone combat threats).'
+                          : 'This commander uses niche/unmodeled mechanics outside the current 49-event graph ontology. Rather than showing a misleading 0% score, the 99 prioritizes standalone role cards and format staples.'}
+                      </div>
+                    ) : (
+                    <>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px', marginTop: '10px' }}>
                       <div style={{ backgroundColor: 'var(--bg-input)', padding: '10px', borderRadius: '8px', textAlign: 'center' }}>
                         <div style={{ fontSize: '1.25rem', fontWeight: 'bold', color: '#38bdf8' }}>
-                          {backendAnalysis.coherence.coherence_pct}%
+                          {coh.coherence_pct}%
                         </div>
                         <div style={{ fontSize: '0.72rem', color: 'var(--text-accent)' }}>
-                          {backendAnalysis.coherence.connected_count}/{backendAnalysis.coherence.nonland_count} Nonlands Connected
+                          {coh.connected_count}/{coh.nonland_count} Nonlands Connected
                         </div>
                       </div>
                       <div style={{ backgroundColor: 'var(--bg-input)', padding: '10px', borderRadius: '8px', textAlign: 'center' }}>
                         <div style={{ fontSize: '1.25rem', fontWeight: 'bold', color: 'var(--color-green)' }}>
-                          {backendAnalysis.coherence.direct_commander_edges_pct}%
+                          {coh.direct_commander_edges_pct}%
                         </div>
                         <div style={{ fontSize: '0.72rem', color: 'var(--text-accent)' }}>
                           Direct Commander Edges
                         </div>
                       </div>
                       <div style={{ backgroundColor: 'var(--bg-input)', padding: '10px', borderRadius: '8px', textAlign: 'center' }}>
-                        <div style={{ fontSize: '1.25rem', fontWeight: 'bold', color: backendAnalysis.coherence.orphan_count > 12 ? 'var(--color-orange)' : 'var(--text-white)' }}>
-                          {backendAnalysis.coherence.orphan_count}
+                        <div style={{ fontSize: '1.25rem', fontWeight: 'bold', color: coh.orphan_count > 12 ? 'var(--color-orange)' : 'var(--text-white)' }}>
+                          {coh.orphan_count}
                         </div>
                         <div style={{ fontSize: '0.72rem', color: 'var(--text-accent)' }}>
                           Orphan Cards (0 Plan Edges)
                         </div>
                       </div>
                     </div>
-                    {Array.isArray(backendAnalysis.coherence.orphans) && backendAnalysis.coherence.orphans.length > 0 && (
+                    {Array.isArray(coh.orphans) && coh.orphans.length > 0 && (
                       <div style={{ marginTop: '10px' }}>
                         <div style={{ fontSize: '0.75rem', color: 'var(--text-accent)', marginBottom: '6px' }}>
-                          Orphans (standalone role cards or zero-edge filler){typeof backendAnalysis.coherence.synergy_orphan_count === 'number' ? ` · ${backendAnalysis.coherence.synergy_orphan_count} in synergy slots` : ''}:
+                          Orphans (standalone role cards or zero-edge filler){typeof coh.synergy_orphan_count === 'number' ? ` · ${coh.synergy_orphan_count} in synergy slots` : ''}:
                         </div>
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                          {backendAnalysis.coherence.orphans.map((orphanName, i) => (
+                          {coh.orphans.map((orphanName, i) => (
                             <CardTooltip key={i} name={orphanName}>
                               <span style={{ backgroundColor: 'rgba(230, 126, 34, 0.14)', color: 'var(--color-orange)', border: '1px solid rgba(230, 126, 34, 0.35)', padding: '3px 8px', borderRadius: '6px', fontSize: '0.76rem', cursor: 'pointer' }}>
                                 {orphanName}
@@ -1095,8 +1114,11 @@ function App() {
                         </div>
                       </div>
                     )}
+                    </>
+                    )}
                   </div>
-                )}
+                  );
+                })()}
 
                 {/* 2. Tactical Cut Recommendations & 1-Click Swap */}
                 {backendAnalysis?.cuts?.length > 0 && (
