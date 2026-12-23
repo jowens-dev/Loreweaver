@@ -278,7 +278,18 @@ MECHANICAL_TAG_PATTERNS: dict[str, list[str]] = {
         r"\bbecome[s]?\s+a\s+copy\s+of\b",
         r"\bcopy\s+target\s+(?:instant|sorcery|spell|permanent|creature|artifact|enchantment)\b",
         r"\bcopy\s+that\s+(?:instant|sorcery|spell|permanent|creature|artifact|enchantment)\b",
+        r"\bconspire\b",
         r"\bpopulate\b",
+    ],
+    "experience_enabler": [
+        r"\bget\s+an?\s+experience\s+counter\b",
+        r"\bproliferate\b",
+        r"would\s+put\s+(?:one\s+or\s+more|[a-z]+)\s+counters?\s+on\s+(?:a\s+(?:permanent\s+or\s+)?player|[^\n.]{0,40}\bor\s+on\s+yourself)\b",
+    ],
+    "payoff_on_experience": [
+        r"for\s+each\s+experience\s+counter\s+you\s+have",
+        r"number\s+of\s+experience\s+counters\s+you\s+have",
+        r"experience\s+counters?\s+you\s+have",
     ],
     "payoff_on_copy_clone": [
         r"the\s+\"legend\s+rule\"\s+doesn'?t\s+apply",
@@ -440,7 +451,7 @@ class CardVector:
     innate_outputs: set[str] = field(default_factory=set)
     is_permanent: bool = False
     is_repeatable: bool = False
-    # v2 Producer/Consumer Graph Ontology fields (49 structured event types)
+    # v2 Producer/Consumer Graph Ontology fields (50 structured event types)
     produces: dict[str, float] = field(default_factory=dict)
     consumes: dict[str, float] = field(default_factory=dict)
     innate_produces: set[str] = field(default_factory=set)
@@ -449,7 +460,7 @@ class CardVector:
 
 
 # =============================================================================
-# Loreweaver Synergy Engine v2: 49-Event Producer / Consumer Tag Ontology
+# Loreweaver Synergy Engine v2: 50-Event Producer / Consumer Tag Ontology
 # =============================================================================
 
 ONTOLOGY_EVENTS: list[str] = [
@@ -502,6 +513,7 @@ ONTOLOGY_EVENTS: list[str] = [
     "topdeck_library_manip",
     "combat_damage_to_player",
     "copy_clone_effects",
+    "experience_counters",
 ]
 
 EVENT_LABELS: dict[str, str] = {
@@ -554,6 +566,7 @@ EVENT_LABELS: dict[str, str] = {
     "topdeck_library_manip": "topdeck/library manipulation",
     "combat_damage_to_player": "combat-damage-to-player (saboteur)",
     "copy_clone_effects": "copy/clone effects",
+    "experience_counters": "experience counters",
 }
 
 # Generic subtypes that should NOT auto-form tribal edges unless commander explicitly cares
@@ -769,6 +782,7 @@ PRODUCES_PATTERNS: dict[str, list[str]] = {
     "topdeck_library_manip": MECHANICAL_TAG_PATTERNS["topdeck_enabler"],
     "combat_damage_to_player": MECHANICAL_TAG_PATTERNS["payoff_on_saboteur"],
     "copy_clone_effects": MECHANICAL_TAG_PATTERNS["copy_clone_producer"],
+    "experience_counters": MECHANICAL_TAG_PATTERNS["experience_enabler"],
 }
 
 # Structured CONSUMES patterns: card triggers on / pays off / needs this event
@@ -826,7 +840,8 @@ CONSUMES_PATTERNS: dict[str, list[str]] = {
         r"whenever\s+you\s+sacrifice\s+(?:a|an|another)\s+(?:creature|permanent)",
     ],
     "token_created": [
-        r"if\s+one\s+or\s+more\s+tokens\s+would\s+be\s+created",
+        r"if\s+one\s+or\s+more\s+(?:[a-z]+\s+){0,2}tokens?\s+would\s+be\s+created(?!\s+under\s+an\s+opponent'?s\s+control)",
+        r"(?:if\s+(?:an\s+effect(?:\s+you\s+control)?|you)\s+|first\s+time\s+you\s+)would\s+create\s+(?![^\n.]*under\s+an\s+opponent'?s\s+control)[^\n.]{0,60}?\btokens?\b[^\n.]{0,110}\binstead\b",
         r"twice\s+that\s+many\s+of\s+those\s+tokens",
         r"whenever\s+you\s+create\s+[^\n.]{0,30}token",
         r"creatures\s+you\s+control\s+get\s+\+[1-9]/\+[1-9]",
@@ -979,6 +994,7 @@ CONSUMES_PATTERNS: dict[str, list[str]] = {
     ],
     "commander_damage_death": [
         r"whenever\s+a\s+creature\s+(?:dealt\s+damage|damaged)\s+by\s+(?:~|this\s+creature)\s+this\s+turn\s+dies",
+        r"deals?\s+(?:\d+|x)\s+damage\s+to\s+(?:target|any|each)[^.\n]{0,40}\.\s*when\s+that\s+creature\s+dies\s+this\s+turn",
     ],
     "topdeck_library_manip": MECHANICAL_TAG_PATTERNS["payoff_on_topdeck"],
     "combat_damage_to_player": [
@@ -990,6 +1006,7 @@ CONSUMES_PATTERNS: dict[str, list[str]] = {
         r"\bconnected\s+with\s+(?:a\s+player|an\s+opponent)\b",
     ],
     "copy_clone_effects": MECHANICAL_TAG_PATTERNS["payoff_on_copy_clone"],
+    "experience_counters": MECHANICAL_TAG_PATTERNS["payoff_on_experience"],
 }
 
 # Precompile ontology regexes once at module import for speed
@@ -1078,14 +1095,33 @@ def is_saboteur_commander(cmd_vec: CardVector) -> bool:
     return "combat_damage_to_player" in cmd_vec.consumes
 
 
+def is_experience_commander(cmd_vec: CardVector) -> bool:
+    """Return True for commanders that explicitly generate or scale off experience counters."""
+    return (
+        "experience counter" in cmd_vec.oracle_text
+        and ("experience_counters" in cmd_vec.produces or "experience_counters" in cmd_vec.consumes)
+    )
+
+
+def is_tap_ping_death_commander(cmd_vec: CardVector) -> bool:
+    """Return True for repeatable tap-pingers that trigger when the targeted creature dies this turn."""
+    o = cmd_vec.oracle_text
+    return bool(
+        re.search(
+            r"\{t\}[^:\n]*:\s*(?:~|this\s+creature|[a-z' ,.-]{2,40})\s+deals?\s+(?:\d+|x)\s+damage\s+to\s+target\s+creature[^\n.]{0,30}\.\s*when\s+that\s+creature\s+dies\s+this\s+turn",
+            o,
+        )
+    )
+
+
 def is_copy_clone_commander(cmd_vec: CardVector) -> bool:
-    """Return True for commanders that clone permanents, create token copies, copy spells, or bypass the legend rule."""
+    """Return True for commanders that clone permanents, create token copies, copy spells, conspire, or bypass the legend rule."""
     return (
         "copy_clone_effects" in cmd_vec.produces
         or (
             "copy_clone_effects" in cmd_vec.consumes
             and bool(re.search(
-                r"(?:legend\s+rule|isn'?t\s+legendary|not\s+legendary|copy\s+target|copying\s+an\s+instant|becomes?\s+a\s+copy|tokens?\s+that(?:'s|\s+are)\s+cop(?:y|ies)|populate)",
+                r"(?:legend\s+rule|isn'?t\s+legendary|not\s+legendary|copy\s+target|copying\s+an\s+instant|becomes?\s+a\s+copy|tokens?\s+that(?:'s\s+a|\s+are)\s+cop(?:y|ies)|populate|\bconspire\b)",
                 cmd_vec.oracle_text,
             ))
         )
@@ -1428,7 +1464,7 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
         is_ability_copy_only = bool(
             re.search(r"\bcopy\s+(?:that|target)\s+(?:activated\s+|triggered\s+)?(?:activated\s+or\s+triggered\s+)?abilit(?:y|ies)\b", norm_oracle)
         ) and not re.search(
-            r"\b(?:copy\s+(?:target|that)\s+(?:instant|sorcery|spell|permanent|creature|artifact|enchantment)|tokens?\s+that(?:'s\s+a|\s+are)\s+cop(?:y|ies)|enter[s]?\s+(?:the\s+battlefield\s+)?as\s+a\s+copy|become[s]?\s+a\s+copy|\bpopulate\b)",
+            r"\b(?:copy\s+(?:target|that)\s+(?:instant|sorcery|spell|permanent|creature|artifact|enchantment)|tokens?\s+that(?:'s\s+a|\s+are)\s+cop(?:y|ies)|enter[s]?\s+(?:the\s+battlefield\s+)?as\s+a\s+copy|become[s]?\s+a\s+copy|\bconspire\b|\bpopulate\b)",
             norm_oracle,
         )
         is_opponent_copy_theft = bool(
@@ -1449,6 +1485,28 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
         produces["copy_clone_effects"] = max(produces["copy_clone_effects"], 1.4)
     if "copy_clone_effects" in consumes:
         consumes["copy_clone_effects"] = max(consumes["copy_clone_effects"], 1.3)
+    if "experience_counters" in produces:
+        # Real "experience counter" generators stay strong (>= 1.8).
+        # Proliferate-only and player-counter replacement/doubler cards (e.g. Vorinclex, Lae'zel)
+        # remain secondary producers (1.0 / 1.2) without claiming primary experience_enabler identity.
+        if "experience counter" in norm_oracle:
+            produces["experience_counters"] = max(produces["experience_counters"], 1.8)
+        elif "proliferate" in norm_oracle:
+            produces["experience_counters"] = 1.0
+            tags.discard("experience_enabler")
+        elif re.search(
+            r"would\s+put\s+(?:one\s+or\s+more|[a-z]+)\s+counters?\s+on\s+(?:a\s+(?:permanent\s+or\s+)?player|[^\n.]{0,40}\bor\s+on\s+yourself)\b",
+            norm_oracle,
+        ):
+            produces["experience_counters"] = 1.2
+            tags.discard("experience_enabler")
+        else:
+            produces.pop("experience_counters", None)
+            tags.discard("experience_enabler")
+    elif "proliferate" in produces and "proliferate" in norm_oracle:
+        produces["experience_counters"] = 1.0
+    if "experience_counters" in consumes:
+        consumes["experience_counters"] = max(consumes["experience_counters"], 1.8)
     if "copy_clone_effects" not in produces:
         tags.discard("copy_clone_producer")
     if "copy_clone_effects" not in consumes:
@@ -1885,6 +1943,18 @@ def score_commander_payoff_alignment(
             bonus += 40.0
             notes.append(f"Aura/enchantment synergy fueling {cmd_vec.name}")
 
+    # 25. Experience counter commanders (proliferate & untap support for tap-ping experience commanders)
+    if is_experience_commander(cmd_vec):
+        if "proliferate" in cand_vec.produces or "experience_counters" in cand_vec.produces:
+            bonus += 35.0
+            notes.append(f"Scales experience counters for {cmd_vec.name}")
+        if is_tap_ping_death_commander(cmd_vec) and (
+            "payoff_on_cmd_damage_death" in cand_vec.tags
+            or bool(re.search(r"untap\s+(?:target|equipped)\s+creature|each\s+other\s+player'?s\s+untap\s+step", cand_vec.oracle_text))
+        ):
+            bonus += 45.0
+            notes.append(f"Deathtouch/untap enabler accelerating {cmd_vec.name}'s targeted kills")
+
     return (bonus, notes)
 
 
@@ -2096,6 +2166,7 @@ _EVENT_EDGE_WEIGHTS: dict[str, float] = {
     "topdeck_library_manip": 1.9,
     "combat_damage_to_player": 1.9,
     "copy_clone_effects": 2.0,
+    "experience_counters": 2.0,
 }
 
 

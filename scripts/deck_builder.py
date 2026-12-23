@@ -40,8 +40,10 @@ try:
         is_aura_commander,
         is_cmd_damage_death_commander,
         is_copy_clone_commander,
+        is_experience_commander,
         is_positive_aura,
         is_saboteur_commander,
+        is_tap_ping_death_commander,
         is_topdeck_commander,
         score_commander_payoff_alignment,
         is_spell_redirect_search_commander,
@@ -71,8 +73,10 @@ except ImportError:
         is_aura_commander,
         is_cmd_damage_death_commander,
         is_copy_clone_commander,
+        is_experience_commander,
         is_positive_aura,
         is_saboteur_commander,
+        is_tap_ping_death_commander,
         is_topdeck_commander,
         score_commander_payoff_alignment,
         is_spell_redirect_search_commander,
@@ -2056,7 +2060,52 @@ ARCHETYPE_PAYOFF_STAPLES: dict[str, list[str]] = {
         "Winds of Rath",
         "Brilliant Restoration",
     ],
+    "experience_counters": [
+        "Flux Channeler",
+        "Evolution Sage",
+        "Thrummingbird",
+        "Contentious Plan",
+        "Experimental Augury",
+        "Lae'zel, Vlaakith's Champion",
+        "Vorinclex, Monstrous Raider",
+        "Staff of Compleation",
+        "Tekuthal, Inquiry Dominus",
+        "Inexorable Tide",
+        "Grateful Apparition",
+    ],
 }
+
+# Dedicated tap-ping / deathtouch / untap staples injected ONLY for tap-ping targeted-death commanders
+TAP_PING_DEATH_STAPLES: list[str] = [
+    "Thornbite Staff",
+    "Puppet Strings",
+    "Sting, the Glinting Dagger",
+    "Drumbellower",
+    "Magewright's Stone",
+    "Thousand-Year Elixir",
+    "Basilisk Collar",
+    "Gorgon's Head",
+    "Gorgon Flail",
+    "Rune of Mortality",
+    "Falthis, Shadowcat Familiar",
+]
+
+# Spell-copy & token-spell staples injected ONLY for instant/sorcery copy or conspire commanders
+SPELL_COPY_TOKEN_STAPLES: list[str] = [
+    "Twinferno",
+    "Increasing Vengeance",
+    "Howl of the Horde",
+    "Dual Strike",
+    "Reverberate",
+    "Krenko's Command",
+    "Dragon Fodder",
+    "Hordeling Outburst",
+    "Chatterstorm",
+    "Saproling Migration",
+    "Sprout Swarm",
+    "Empty the Warrens",
+    "Tempt with Vengeance",
+]
 
 ARCHETYPE_FLOOR_MIN: dict[str, int] = {
     "spell_redirect_search": 4,
@@ -2097,6 +2146,7 @@ ARCHETYPE_FLOOR_MIN: dict[str, int] = {
     "mana_big_spells": 3,
     "copy_clone_effects": 4,
     "aura_voltron": 5,
+    "experience_counters": 4,
 }
 
 # Thin-pool floor overrides applied at ultra_budget ($2.50/card cap) so floors remain achievable
@@ -2147,6 +2197,7 @@ ARCHETYPE_PRIORITY: list[str] = [
     "extra_combat_aggro",
     "card_draw_engine",
     "mana_big_spells",
+    "experience_counters",
 ]
 
 
@@ -2187,11 +2238,21 @@ def detect_commander_archetypes(
         archetypes.add("commander_damage_death")
 
     # Death / sacrifice / death-trigger doubling (Teysa "dying", Korvold "sacrifice a permanent", Tergrid)
+    # Exclude self-return-on-death Gods (e.g. The Locust God, The Scarab God) so they don't build aristocrats shells
+    cmd_o_death_check = re.sub(
+        r"when\s+[^\n.]{1,40}\s+dies,\s*return\s+(?:it|~|this\s+creature|[^\n.]{1,25})\s+to\s+its\s+owner'?s\s+hand[^\n.]*\.?",
+        "",
+        cmd_o,
+    )
+    only_self_return_death = (
+        cmd_o_death_check != cmd_o
+        and not bool(re.search(r"\b(?:dies|dying)\b", cmd_o_death_check))
+        and not bool(re.search(r"\bsacrifices?\s+(?:a|another|one\s+or\s+more|an)\s+(?:nontoken\s+)?(?:creature|permanent|spirit|zombie|goblin|vampire|elf|token)\b", cmd_o_death_check))
+    )
     if (
-        "creature_dies" in cmd_vec.inputs
-        or "creature_dies" in cmd_vec.outputs
-        or bool(re.search(r"\b(?:dies|dying)\b", cmd_o))
-        or bool(re.search(r"\bsacrifices?\s+(?:a|another|one\s+or\s+more|an)\s+(?:nontoken\s+)?(?:creature|permanent|spirit|zombie|goblin|vampire|elf|token)\b", cmd_o))
+        (not only_self_return_death and ("creature_dies" in cmd_vec.inputs or "creature_dies" in cmd_vec.outputs))
+        or bool(re.search(r"\b(?:dies|dying)\b", cmd_o_death_check))
+        or bool(re.search(r"\bsacrifices?\s+(?:a|another|one\s+or\s+more|an)\s+(?:nontoken\s+)?(?:creature|permanent|spirit|zombie|goblin|vampire|elf|token)\b", cmd_o_death_check))
         or (intents and intents.get("is_sacrifice"))
         or "aristocrats" in pt
     ):
@@ -2364,6 +2425,15 @@ def detect_commander_archetypes(
     if is_copy_clone_commander(cmd_vec) and "spell_redirect_search" not in archetypes:
         if "spellslinger" not in archetypes or "copy_clone_effects" in cmd_vec.produces:
             archetypes.add("copy_clone_effects")
+
+    if is_experience_commander(cmd_vec):
+        # Only add experience_counters for commanders that actually mention experience counters
+        if "experience counter" in cmd_o:
+            archetypes.add("experience_counters")
+
+    # Draw-trigger token commanders (e.g., The Locust God, Alandra, Minn, Jolrael) get wheel/draw emphasis
+    if re.search(r"whenever\s+you\s+draw\s+[^\n.]*create\s+(?:a|an|\d+|that\s+many)", cmd_o):
+        archetypes.add("card_draw_engine")
 
     if (
         ({"artifact_cast", "artifact_etb", "artifact_dies", "non_treasure_artifact_token"} & all_spec_ev)
@@ -2673,6 +2743,20 @@ def score_synergy(
     if "combat_damage_to_player" in arch_set and "payoff_on_saboteur" in cand_vec.tags:
         score += 12.0
         matched_archetype = True
+    if "experience_counters" in arch_set:
+        if "proliferate" in cand_vec.produces or "experience_counters" in cand_vec.produces or "experience_counters" in cand_vec.consumes:
+            score += 30.0
+            matched_archetype = True
+        if is_tap_ping_death_commander(cmd_vec) and (
+            "payoff_on_cmd_damage_death" in cand_vec.tags
+            or bool(re.search(r"untap\s+(?:target|equipped)\s+creature|each\s+other\s+player'?s\s+untap\s+step", oracle))
+        ):
+            score += 40.0
+            matched_archetype = True
+    if "card_draw_engine" in arch_set and "token_payoff" in arch_set:
+        if "card_draw_self" in cand_vec.produces or bool(re.search(r"(?:each\s+player\s+discards|shuffles?\s+their\s+hand)[^\n.]{0,50}draws?", oracle)):
+            score += 28.0
+            matched_archetype = True
     if "copy_clone_effects" in arch_set and (
         "copy_clone_producer" in cand_vec.tags or "payoff_on_copy_clone" in cand_vec.tags
     ):
@@ -3367,6 +3451,33 @@ def query_targeted_synergy_candidates(
             targeted.extend(t_payoffs)
             targeted.extend(t_creatures)
 
+    if "experience_counters" in archetypes:
+        exp_extra_sql = ""
+        if is_tap_ping_death_commander(cmd_vec):
+            exp_extra_sql = """
+                OR oracle_text LIKE '%untap target creature%'
+                OR oracle_text LIKE '%untap equipped creature%'
+                OR oracle_text LIKE '%each other player''s untap step%'
+            """
+        sql = f"""
+            SELECT id, name, name_lower, mana_cost, cmc, type_line, types,
+                   subtypes, colors, color_identity, oracle_text, flavor_text,
+                   set_code, set_type, layout, reprint, keywords, image_url, edhrec_rank,
+                   is_commander, commander_legal
+            FROM cards
+            WHERE color_identity IN ({placeholders})
+              AND commander_legal = 1
+              AND edhrec_rank IS NOT NULL
+              AND (
+                oracle_text LIKE '%proliferate%'
+                OR oracle_text LIKE '%experience counter%'
+                {exp_extra_sql}
+              )
+            ORDER BY edhrec_rank ASC LIMIT 60
+        """
+        cursor.execute(sql, legal_ids)
+        targeted.extend([db.parse_card_row(r) for r in cursor.fetchall()])
+
     if "copy_clone_effects" in archetypes:
         sql = f"""
             SELECT id, name, name_lower, mana_cost, cmc, type_line, types,
@@ -3390,6 +3501,9 @@ def query_targeted_synergy_candidates(
                 OR oracle_text LIKE '%copy target permanent%'
                 OR oracle_text LIKE '%copy target creature%'
                 OR oracle_text LIKE '%legend rule%'
+                OR oracle_text LIKE '%magecraft%'
+                OR oracle_text LIKE '%whenever you copy%'
+                OR oracle_text LIKE '%whenever you cast or copy%'
                 OR oracle_text LIKE '%Populate%'
               )
             ORDER BY edhrec_rank ASC LIMIT 60
@@ -4360,7 +4474,14 @@ def build_deck(
                         floor_added_total += 1
                 continue
 
-            arch_staples = ARCHETYPE_PAYOFF_STAPLES.get(arch, [])
+            arch_staples = list(ARCHETYPE_PAYOFF_STAPLES.get(arch, []))
+            if arch == "experience_counters" and is_tap_ping_death_commander(primary_cmd_vec):
+                arch_staples.extend(TAP_PING_DEATH_STAPLES)
+            if arch == "copy_clone_effects" and re.search(
+                r"(?:copy\s+(?:target\s+|that\s+)?(?:instant|sorcery)|each\s+(?:[a-z]+\s+){0,3}(?:instant|sorcery)[^\n.]*\bconspire\b)",
+                primary_cmd_text_lc,
+            ):
+                arch_staples.extend(SPELL_COPY_TOKEN_STAPLES)
             arch_target = (
                 ARCHETYPE_FLOOR_MIN_UB.get(arch, ARCHETYPE_FLOOR_MIN.get(arch, 3))
                 if budget == "ultra_budget"
@@ -4718,6 +4839,106 @@ def build_deck(
 
     # Archetype creature / enabler density quotas (before generic synergy fill; respects budget caps)
     if not cfg["cedh_meta"] and detected_archetypes:
+        is_spell_copy_cmd = bool(
+            re.search(
+                r"(?:copy\s+(?:target\s+|that\s+)?(?:instant|sorcery)|each\s+(?:[a-z]+\s+){0,3}(?:instant|sorcery)[^\n.]*\bconspire\b)",
+                primary_cmd_text_lc,
+            )
+        )
+
+        # Track 2: Saboteur body density (combat_damage_to_player commanders need >= 24 creatures so equipment has bodies)
+        if (
+            "combat_damage_to_player" in detected_archetypes
+            and not (detected_archetypes & {"evasive_ninjutsu", "aura_voltron", "equipment_voltron", "exile_cascade"})
+            and not any(a.startswith("tribal:") for a in detected_archetypes)
+        ):
+            def _is_creature(card_obj: dict[str, Any]) -> bool:
+                return "creature" in (card_obj.get("type_line") or "").lower()
+
+            cr_count = sum(1 for c in deck_cards.values() if _is_creature(c))
+            # Prefer low-CMC (<=3) bodies first, then any creature to reach the curve-out floor
+            for max_cmc in (3.0, 99.0):
+                for score, card, roles in scored_candidates:
+                    if cr_count >= 24 or current_nonlands >= target_nonlands:
+                        break
+                    cmc_val = 9.0 if card.get("cmc") is None else float(card["cmc"])
+                    if _is_creature(card) and cmc_val <= max_cmc and add_card(card, "synergy"):
+                        cr_count += 1
+                        current_nonlands += 1
+
+        # Track 4A: Reanimation + death-trigger commanders balance repeatable creature sacrifice fodder (>= 10)
+        if (
+            ("mass_reanimation" in detected_archetypes or "graveyard_value" in detected_archetypes)
+            and "death_triggers" in detected_archetypes
+        ):
+            def _is_creature_sac_fodder(card_obj: dict[str, Any]) -> bool:
+                if "creature" not in (card_obj.get("type_line") or "").lower():
+                    return False
+                if "sacrifice_fodder" not in _get_vec(card_obj).produces:
+                    return False
+                o_lc = (card_obj.get("oracle_text") or "").lower()
+                return bool(
+                    re.search(
+                        r"(?:creature\s+token|\bundying\b|\bpersist\b|\bafterlife\b|\bdecayed\b|\bevoke\b|\bexploit\b|return\s+[^\n.]{0,30}\s+from\s+your\s+graveyard\s+to\s+the\s+battlefield|sacrifice\s+(?:~|this\s+creature|a\s+creature|another\s+creature))",
+                        o_lc,
+                    )
+                )
+
+            fodder_count = sum(1 for c in deck_cards.values() if _is_creature_sac_fodder(c))
+            for score, card, roles in scored_candidates:
+                if fodder_count >= 10 or current_nonlands >= target_nonlands:
+                    break
+                if _is_creature_sac_fodder(card) and add_card(card, "synergy"):
+                    fodder_count += 1
+                    current_nonlands += 1
+
+        # Track 4B: Instant/sorcery copy & conspire commanders balance token-making spells (>= 6) & copy payoffs (>= 2)
+        if (
+            is_spell_copy_cmd
+            and ("copy_clone_effects" in detected_archetypes or "spellslinger" in detected_archetypes)
+            and ("token_payoff" in detected_archetypes or "conspire" in primary_cmd_text_lc)
+        ):
+            tok_spell_count = sum(
+                1 for c in deck_cards.values()
+                if any(t in (c.get("type_line") or "").lower() for t in ("instant", "sorcery"))
+                and "token_created" in _get_vec(c).produces
+            )
+            for score, card, roles in scored_candidates:
+                if tok_spell_count >= 6 or current_nonlands >= target_nonlands:
+                    break
+                if (
+                    any(t in (card.get("type_line") or "").lower() for t in ("instant", "sorcery"))
+                    and "token_created" in _get_vec(card).produces
+                    and add_card(card, "synergy")
+                ):
+                    tok_spell_count += 1
+                    current_nonlands += 1
+            if "copy_clone_effects" in detected_archetypes:
+                def _is_spell_copy_consumer(card_obj: dict[str, Any]) -> bool:
+                    cv = _get_vec(card_obj)
+                    if "copy_clone_effects" not in cv.consumes:
+                        return False
+                    o_lc = (card_obj.get("oracle_text") or "").lower()
+                    return bool(re.search(r"\bmagecraft\b|copy\s+(?:an?\s+|one\s+or\s+more\s+)?(?:instant|sorcery|spell)", o_lc))
+
+                copy_cons_count = sum(1 for c in deck_cards.values() if _is_spell_copy_consumer(c))
+                for score, card, roles in scored_candidates:
+                    if copy_cons_count >= 2 or current_nonlands >= target_nonlands:
+                        break
+                    if _is_spell_copy_consumer(card) and add_card(card, "synergy"):
+                        copy_cons_count += 1
+                        current_nonlands += 1
+
+        # Track 4C: Draw-trigger token commanders (e.g. Locust God, Alandra) floor draw/wheel cards (>= 12)
+        if "card_draw_engine" in detected_archetypes and "token_payoff" in detected_archetypes:
+            draw_eng_count = sum(1 for c in deck_cards.values() if "card_draw_self" in _get_vec(c).produces)
+            for score, card, roles in scored_candidates:
+                if draw_eng_count >= 12 or current_nonlands >= target_nonlands:
+                    break
+                if "card_draw_self" in _get_vec(card).produces and add_card(card, "synergy"):
+                    draw_eng_count += 1
+                    current_nonlands += 1
+
         # Aura subtype density (Bruna / Light-Paws / Siona / Mazzy: target >= 14 constructive Aura cards)
         if "aura_voltron" in detected_archetypes:
             aura_count = sum(1 for c in deck_cards.values() if is_positive_aura(c))

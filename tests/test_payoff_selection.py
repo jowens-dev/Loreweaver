@@ -954,7 +954,7 @@ def test_topdeck_saboteur_and_archetype_coverage():
     """Verify topdeck_library_manip and combat_damage_to_player (saboteur) ontology events,
     strict near-miss exclusions, thin ultra_budget floor sizing, and archetype floor expansion.
     """
-    assert len(synergy_engine.ONTOLOGY_EVENTS) == 49
+    assert len(synergy_engine.ONTOLOGY_EVENTS) == 50
     assert "topdeck_library_manip" in synergy_engine.ONTOLOGY_EVENTS
     assert "combat_damage_to_player" in synergy_engine.ONTOLOGY_EVENTS
 
@@ -1156,16 +1156,196 @@ def test_copy_clone_tymna_aura_and_vanilla_honesty():
             _assert_legal_budget_deck(c_deck, set(c_deck["commander"]["color_identity"]), max_price=100.0)
             assert c_deck["coherence"]["event_balance"]["copy_clone_effects"]["producers"] >= 5
 
-        # 5. Vanilla & unmodeled commander UI honesty (Isamaru, Lady Orca, Kelsien)
+        # 5. Vanilla & unmodeled commander UI honesty (Isamaru, Lady Orca, Marvin)
         for van_cmd in ("Isamaru, Hound of Konda", "Lady Orca"):
             v_deck = deck_builder.build_deck(conn=conn, commander_name=van_cmd, bracket=3, budget="budget", house_rules=["no_combos"])
             assert v_deck["coherence"]["coherence_status"] == "vanilla_generic"
             assert v_deck["coherence"]["is_generic_commander"] is True
             assert "Commander-specific triggered abilities" not in v_deck["win_con_execution"]
             assert "no commander-specific triggered abilities" in v_deck["win_con_execution"].lower()
+        unmodeled_deck = deck_builder.build_deck(conn=conn, commander_name="Marvin, Murderous Mimic", bracket=3, budget="budget", house_rules=["no_combos"])
+        assert unmodeled_deck["coherence"]["coherence_status"] == "unmodeled_commander"
+        assert unmodeled_deck["coherence"]["is_generic_commander"] is True
+        assert "niche/unmodeled mechanics" in unmodeled_deck["engine_dossier"]["catalyst"].lower()
+    finally:
+        conn.close()
+
+
+def test_esix_saboteur_experience_and_partial_balance():
+    """Verify the 4-track general pass:
+    1) Token-replacement consumers ('would create ... tokens'), excluding self-upgrade 'instead create' spells.
+    2) Saboteur body density floor (>= 24 creatures) for combat_damage_to_player without regressing Grenzo.
+    3) experience_counters ontology event + targeted-death pattern ('when that creature dies this turn');
+       Atraxa (proliferate-only) must NOT classify as an experience commander.
+    4) Archetype-level balance: reanimation+death fodder floor (Meren/Jarad), spell-copy/conspire token-spell
+       & copy-consumer floors (Wort/Kalamax), draw-trigger token draw floor + self-return-on-death exclusion (Locust God/Alandra).
+    """
+    assert "experience_counters" in synergy_engine.ONTOLOGY_EVENTS
+    conn = db.get_connection()
+    try:
+        # Track 1: Token-replacement consumers
+        for tok_repl in (
+            "Esix, Fractal Bloom",
+            "Doubling Season",
+            "Anointed Procession",
+            "Parallel Lives",
+            "Xorn",
+            "Academy Manufactor",
+            "Worldwalker Helm",
+            "Jinnie Fay, Jetmir's Second",
+            "Jolene, the Plunder Queen",
+            "Moonlit Meditation",
+            "Mirrormind Crown",
+            "Fisher's Talent",
+            "Divine Visitation",
+            "Queen Allenal of Ruadach",
+            "Stridehangar Automaton",
+            "Ojer Taq, Deepest Foundation",
+        ):
+            row = db.get_card_by_name(conn, tok_repl)
+            assert row is not None, f"Missing {tok_repl}"
+            vec = synergy_engine.compile_card_vector(row)
+            assert "token_created" in vec.consumes, f"{tok_repl} should consume token_created"
+
+        for non_repl in ("The Final Days", "Mr. House, President and CEO"):
+            row = db.get_card_by_name(conn, non_repl)
+            assert row is not None, f"Missing {non_repl}"
+            vec = synergy_engine.compile_card_vector(row)
+            assert "token_created" not in vec.consumes, f"{non_repl} should NOT consume token_created"
+
+        esix_deck = deck_builder.build_deck(conn=conn, commander_name="Esix, Fractal Bloom", bracket=3, budget="budget", house_rules=["no_combos"])
+        _assert_legal_budget_deck(esix_deck, set(esix_deck["commander"]["color_identity"]), max_price=100.0)
+        assert esix_deck["coherence"]["direct_commander_edges_pct"] >= 20.0
+        assert esix_deck["coherence"]["coherence_pct"] >= 65.0
+        assert esix_deck["coherence"]["event_balance"]["copy_clone_effects"]["producers"] >= 10
+
+        # Track 2: Saboteur body density (Tymna & Drana curve out bodies; Grenzo unaffected)
+        for sab_cmd, min_cr, max_eq in (
+            ("Tymna the Weaver", 24, 14),
+            ("Drana, Liberator of Malakir", 24, 15),
+            ("Grenzo, Havoc Raiser", 35, 5),
+        ):
+            s_deck = deck_builder.build_deck(conn=conn, commander_name=sab_cmd, bracket=3, budget="budget", house_rules=["no_combos"])
+            _assert_legal_budget_deck(s_deck, set(s_deck["commander"]["color_identity"]), max_price=100.0)
+            cards = _all_deck_cards(s_deck)
+            cr_cnt = sum(1 for c in cards if "creature" in (c.get("type_line") or "").lower())
+            eq_cnt = sum(1 for c in cards if "equipment" in (c.get("type_line") or "").lower())
+            assert cr_cnt >= min_cr, f"{sab_cmd} creature count {cr_cnt} < {min_cr}"
+            assert eq_cnt <= max_eq, f"{sab_cmd} equipment count {eq_cnt} > {max_eq}"
+
+        # Track 3: experience_counters (including Meren, which officially uses experience counters!)
+        for exp_cmd in (
+            "Kelsien, the Plague",
+            "Meren of Clan Nel Toth",
+            "Ezuri, Claw of Progress",
+            "Daxos the Returned",
+            "Kalemne, Disciple of Iroas",
+            "Mizzix of the Izmagnus",
+            "Otharri, Suns' Glory",
+            "Minthara, Merciless Soul",
+        ):
+            row = db.get_card_by_name(conn, exp_cmd)
+            assert row is not None, f"Missing {exp_cmd}"
+            vec = synergy_engine.compile_card_vector(row)
+            assert "experience_counters" in vec.produces, f"{exp_cmd} should produce experience_counters"
+            assert "experience_counters" in vec.consumes, f"{exp_cmd} should consume experience_counters"
+            assert synergy_engine.is_experience_commander(vec) is True
+
+        # Proliferate-only & counter-doubler cards must NOT be classified as experience commanders
+        for non_exp_cmd, expected_p in (
+            ("Atraxa, Praetors' Voice", 1.0),
+            ("Vorinclex, Monstrous Raider", 1.2),
+            ("Lae'zel, Vlaakith's Champion", 1.2),
+        ):
+            ne_row = db.get_card_by_name(conn, non_exp_cmd)
+            ne_vec = synergy_engine.compile_card_vector(ne_row)
+            assert synergy_engine.is_experience_commander(ne_vec) is False
+            assert ne_vec.produces.get("experience_counters", 0.0) >= expected_p
+            assert "experience_counters" not in ne_vec.consumes
+            assert "experience_counters" not in deck_builder.detect_commander_archetypes(ne_row, cmd_vec=ne_vec)
+
+        # Bare 'when that creature dies this turn' without damage dealt must NOT trigger commander_damage_death
+        for non_dmg_death in ("Together Forever", "Reincarnation", "Blessed Defiance", "Grim Javelineer", "Scarblade's Malice"):
+            nd_row = db.get_card_by_name(conn, non_dmg_death)
+            if nd_row is not None:
+                assert "commander_damage_death" not in synergy_engine.compile_card_vector(nd_row).consumes, (
+                    f"{non_dmg_death} should NOT consume commander_damage_death"
+                )
+
+        # Non-tap-ping experience commanders must NOT pull Kelsien-only tap-ping/deathtouch staples or dead Deepglow Skate
+        for non_ping_exp in ("Minthara, Merciless Soul", "Daxos the Returned", "Kalemne, Disciple of Iroas", "Meren of Clan Nel Toth"):
+            np_deck = deck_builder.build_deck(conn=conn, commander_name=non_ping_exp, bracket=3, budget="budget", house_rules=["no_combos"])
+            np_names = _all_deck_names(np_deck)
+            for forbidden in ("Thornbite Staff", "Basilisk Collar", "Gorgon's Head", "Gorgon Flail", "Deepglow Skate"):
+                assert forbidden not in np_names, f"{non_ping_exp} leaked tap-ping/dead staple {forbidden}"
+
         kelsien_deck = deck_builder.build_deck(conn=conn, commander_name="Kelsien, the Plague", bracket=3, budget="budget", house_rules=["no_combos"])
-        assert kelsien_deck["coherence"]["coherence_status"] == "unmodeled_commander"
-        assert kelsien_deck["coherence"]["is_generic_commander"] is True
-        assert "niche/unmodeled mechanics" in kelsien_deck["engine_dossier"]["catalyst"].lower()
+        _assert_legal_budget_deck(kelsien_deck, set(kelsien_deck["commander"]["color_identity"]), max_price=100.0)
+        assert kelsien_deck["coherence"]["coherence_status"] == "normal"
+        assert kelsien_deck["coherence"]["coherence_pct"] >= 60.0
+        assert kelsien_deck["coherence"]["event_balance"]["experience_counters"]["producers"] >= 4
+
+        # Track 4A: Reanimation + death-trigger fodder balance (Meren + unseen Jarad)
+        for reanim_cmd in ("Meren of Clan Nel Toth", "Jarad, Golgari Lich Lord"):
+            r_deck = deck_builder.build_deck(conn=conn, commander_name=reanim_cmd, bracket=3, budget="budget", house_rules=["no_combos"])
+            _assert_legal_budget_deck(r_deck, set(r_deck["commander"]["color_identity"]), max_price=100.0)
+            assert r_deck["coherence"]["event_balance"]["sacrifice_fodder"]["producers"] >= 10
+
+        # Track 4B: Spell-copy / conspire token-spell + copy-consumer balance (Wort ultra_budget + Kalamax budget)
+        wort_deck = deck_builder.build_deck(conn=conn, commander_name="Wort, the Raidmother", bracket=3, budget="ultra_budget", house_rules=["no_combos"])
+        _assert_legal_budget_deck(wort_deck, set(wort_deck["commander"]["color_identity"]), max_price=50.0)
+        wort_arch = deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "Wort, the Raidmother"))
+        assert "copy_clone_effects" in wort_arch
+        assert wort_deck["coherence"]["event_balance"]["token_created"]["producers"] >= 12
+        wort_tok_spells = [
+            c["name"] for c in _all_deck_cards(wort_deck)
+            if any(t in (c.get("type_line") or "").lower() for t in ("instant", "sorcery"))
+            and "token_created" in synergy_engine.compile_card_vector(c).produces
+        ]
+        assert len(wort_tok_spells) >= 6, f"Wort token spells {len(wort_tok_spells)} < 6: {wort_tok_spells}"
+        assert wort_deck["coherence"]["event_balance"]["copy_clone_effects"]["consumers"] >= 1
+
+        # Creature-clone / non-instant-sorcery conspire commanders must NOT pull off-theme vanilla token sorceries
+        for non_sp_copy in ("Rassilon, the War President", "Jaxis, the Troublemaker"):
+            nc_row = db.get_card_by_name(conn, non_sp_copy)
+            if nc_row is not None:
+                nc_deck = deck_builder.build_deck(conn=conn, commander_name=non_sp_copy, bracket=3, budget="budget", house_rules=["no_combos"])
+                nc_names = _all_deck_names(nc_deck)
+                for bad_tok in ("Krenko's Command", "Dragon Fodder", "Hordeling Outburst", "Saproling Migration"):
+                    assert bad_tok not in nc_names, f"{non_sp_copy} leaked vanilla token spell {bad_tok}"
+
+        kalamax_deck = deck_builder.build_deck(conn=conn, commander_name="Kalamax, the Stormsire", bracket=3, budget="budget", house_rules=["no_combos"])
+        _assert_legal_budget_deck(kalamax_deck, set(kalamax_deck["commander"]["color_identity"]), max_price=100.0)
+        assert kalamax_deck["coherence"]["event_balance"]["copy_clone_effects"]["consumers"] >= 2
+
+        # Track 4C: Self-return-on-death Gods excluded from death_triggers (including modern 'this creature' wording)
+        for god_cmd in ("The Locust God", "The Scarab God"):
+            g_arch = deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, god_cmd))
+            assert "death_triggers" not in g_arch, f"{god_cmd} should NOT false-trigger death_triggers"
+        assert "death_triggers" in deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "The Scorpion God"))
+        synth_god = {
+            "name": "Synthetic Returning God",
+            "type_line": "Legendary Creature — God",
+            "cmc": 5.0,
+            "oracle_text": "Whenever you draw a card, create a 1/1 blue Insect token.\nWhen this creature dies, return it to its owner's hand at the beginning of the next end step.",
+            "subtypes": ["God"],
+            "keywords": [],
+        }
+        assert "death_triggers" not in deck_builder.detect_commander_archetypes(synth_god)
+        # Non-draw 'Wheel of' cards must NOT get the Track 4C draw/wheel bonus
+        locust_row = db.get_card_by_name(conn, "The Locust God")
+        locust_vec = synergy_engine.compile_card_vector(locust_row)
+        locust_arch = deck_builder.detect_commander_archetypes(locust_row, cmd_vec=locust_vec)
+        wot_row = db.get_card_by_name(conn, "Wheel of Torture")
+        if wot_row is not None:
+            wot_score = deck_builder.score_synergy(
+                wot_row, locust_row, set(), "combat", 3, cmd_vec=locust_vec, archetypes=locust_arch
+            )
+            assert wot_score < 20.0, f"Wheel of Torture got inflated score {wot_score}"
+
+        for draw_cmd in ("The Locust God", "Alandra, Sky Dreamer"):
+            d_deck = deck_builder.build_deck(conn=conn, commander_name=draw_cmd, bracket=3, budget="budget", house_rules=["no_combos"])
+            _assert_legal_budget_deck(d_deck, set(d_deck["commander"]["color_identity"]), max_price=100.0)
+            assert d_deck["coherence"]["event_balance"]["card_draw_self"]["producers"] >= 20
     finally:
         conn.close()
