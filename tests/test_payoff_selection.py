@@ -948,3 +948,130 @@ def test_commander_damage_death_and_triggered_lifegain():
         assert len(z_enablers) >= 2, f"Zurgo budget only has {len(z_enablers)} enablers: {z_enablers}"
     finally:
         conn.close()
+
+
+def test_topdeck_saboteur_and_archetype_coverage():
+    """Verify topdeck_library_manip and combat_damage_to_player (saboteur) ontology events,
+    strict near-miss exclusions, thin ultra_budget floor sizing, and archetype floor expansion.
+    """
+    assert len(synergy_engine.ONTOLOGY_EVENTS) == 48
+    assert "topdeck_library_manip" in synergy_engine.ONTOLOGY_EVENTS
+    assert "combat_damage_to_player" in synergy_engine.ONTOLOGY_EVENTS
+
+    # Thin-pool ultra_budget floors must be smaller than impossible 4-5 floors
+    for thin_arch in ("draw_punish_wheels", "mass_reanimation", "spell_redirect_search", "hellbent_madness"):
+        assert thin_arch in deck_builder.ARCHETYPE_FLOOR_MIN_UB
+        assert deck_builder.ARCHETYPE_FLOOR_MIN_UB[thin_arch] <= 3
+
+    conn = db.get_connection()
+    try:
+        # 1. topdeck_library_manip producers & consumers
+        for en in ("Brainstorm", "Scroll Rack", "Crystal Ball", "Opt", "Soothsaying"):
+            row = db.get_card_by_name(conn, en)
+            assert row is not None, f"Missing {en}"
+            vec = synergy_engine.compile_card_vector(row)
+            assert "topdeck_library_manip" in vec.produces, f"{en} should produce topdeck_library_manip"
+            assert "topdeck_enabler" in vec.tags, f"{en} missing topdeck_enabler tag"
+
+        for con in ("Eladamri, Korvecdal", "Future Sight", "Bolas's Citadel", "Galea, Kindler of Hope", "Sigarda, Font of Blessings"):
+            row = db.get_card_by_name(conn, con)
+            assert row is not None, f"Missing {con}"
+            vec = synergy_engine.compile_card_vector(row)
+            assert "topdeck_library_manip" in vec.consumes, f"{con} should consume topdeck_library_manip"
+            assert synergy_engine.is_topdeck_commander(vec) is True
+
+        # Near-miss exclusions for topdeck_library_manip (dig/shuffle/tutor/tuck-removal/draw-2 != topdeck manipulation)
+        for neg_td in (
+            "Winota, Joiner of Forces",
+            "Evolving Wilds",
+            "Rampant Growth",
+            "Memory Lapse",
+            "Submerge",
+            "Time Ebb",
+            "Temporal Spring",
+            "Anticipate",
+            "Augur of Bolas",
+            "Oath of Nissa",
+            "Minn, Wily Illusionist",
+            "Jolrael, Mwonvuli Recluse",
+            "Alandra, Sky Dreamer",
+        ):
+            row = db.get_card_by_name(conn, neg_td)
+            assert row is not None, f"Missing {neg_td}"
+            vec = synergy_engine.compile_card_vector(row)
+            assert "topdeck_library_manip" not in vec.produces, f"{neg_td} should NOT produce topdeck_library_manip"
+            assert "topdeck_library_manip" not in vec.consumes, f"{neg_td} should NOT consume topdeck_library_manip"
+        assert "topdeck_library_manip" not in deck_builder.detect_commander_archetypes(
+            db.get_card_by_name(conn, "Winota, Joiner of Forces")
+        )
+        assert "topdeck_library_manip" not in deck_builder.detect_commander_archetypes(
+            db.get_card_by_name(conn, "Minn, Wily Illusionist")
+        )
+
+        # 2. combat_damage_to_player (saboteur): commander triggers consume; connection enablers produce
+        for sab in ("Drana, Liberator of Malakir", "Tinybones, the Pickpocket", "Gishath, Sun's Avatar", "Yuriko, the Tiger's Shadow", "Edric, Spymaster of Trest"):
+            row = db.get_card_by_name(conn, sab)
+            assert row is not None, f"Missing {sab}"
+            vec = synergy_engine.compile_card_vector(row)
+            assert "combat_damage_to_player" in vec.consumes, f"{sab} should consume combat_damage_to_player"
+            assert synergy_engine.is_saboteur_commander(vec) is True
+
+        for en in (
+            "Whispersilk Cloak",
+            "Trailblazer's Boots",
+            "Aqueous Form",
+            "Fireshrieker",
+            "Duelist's Heritage",
+            "Flaming Fist",
+            "Silverblade Paladin",
+            "Unquestioned Authority",
+            "Gryff's Boon",
+            "Angelic Destiny",
+            "Combat Celebrant",
+            "Dictate of the Twin Gods",
+        ):
+            row = db.get_card_by_name(conn, en)
+            assert row is not None, f"Missing {en}"
+            vec = synergy_engine.compile_card_vector(row)
+            assert "combat_damage_to_player" in vec.produces, f"{en} should produce combat_damage_to_player"
+            assert "payoff_on_saboteur" in vec.tags, f"{en} missing payoff_on_saboteur tag"
+
+        # CRITICAL near-miss exclusion: standalone self-only evasion creatures must NOT produce combat_damage_to_player
+        for self_ev in ("Slither Blade", "Baleful Strix", "Triton Shorestalker", "Changeling Outcast"):
+            row = db.get_card_by_name(conn, self_ev)
+            assert row is not None, f"Missing {self_ev}"
+            vec = synergy_engine.compile_card_vector(row)
+            assert "combat_damage_to_player" not in vec.produces, f"{self_ev} self-only evasion should NOT produce combat_damage_to_player"
+
+        # 3. Expanded archetype mappings (Yarok must NOT false-trigger artifact_matters)
+        assert "equipment_voltron" in deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "Bruenor Battlehammer"))
+        assert "spellslinger" in deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "Talrand, Sky Summoner"))
+        assert "spellslinger" in deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "Balmor, Battlemage Captain"))
+        assert "artifact_matters" in deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "Jhoira, Weatherlight Captain"))
+        assert "artifact_matters" not in deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "Yarok, the Desecrated"))
+        assert "topdeck_library_manip" in deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "Eladamri, Korvecdal"))
+        assert "combat_damage_to_player" in deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "Drana, Liberator of Malakir"))
+
+        # 4. Reference sanity checks (Mishra, Akuta, Axelrod unchanged)
+        assert deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "Mishra, Artificer Prodigy")) == {"spell_redirect_search"}
+        assert deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "Akuta, Born of Ash")) == {"discard_payoff", "hand_size"}
+        assert deck_builder.detect_commander_archetypes(db.get_card_by_name(conn, "Axelrod Gunnarson")) == {"commander_damage_death", "death_triggers"}
+
+        # 5. Live integration weaves: one topdeck commander + one saboteur commander
+        elad1 = deck_builder.build_deck(conn=conn, commander_name="Eladamri, Korvecdal", bracket=3, budget="budget", house_rules=["no_combos"])
+        elad2 = deck_builder.build_deck(conn=conn, commander_name="Eladamri, Korvecdal", bracket=3, budget="budget", house_rules=["no_combos"])
+        _assert_legal_budget_deck(elad1, set(elad1["commander"]["color_identity"]), max_price=100.0)
+        assert elad1["decklist_text"] == elad2["decklist_text"]
+        assert elad1["coherence"]["event_balance"]["topdeck_library_manip"]["producers"] >= 5
+
+        drana1 = deck_builder.build_deck(conn=conn, commander_name="Drana, Liberator of Malakir", bracket=3, budget="budget", house_rules=["no_combos"])
+        drana2 = deck_builder.build_deck(conn=conn, commander_name="Drana, Liberator of Malakir", bracket=3, budget="budget", house_rules=["no_combos"])
+        _assert_legal_budget_deck(drana1, set(drana1["commander"]["color_identity"]), max_price=100.0)
+        assert drana1["decklist_text"] == drana2["decklist_text"]
+        assert drana1["coherence"]["event_balance"]["combat_damage_to_player"]["producers"] >= 5
+
+        # 6. Thin-pool ultra_budget floor path exercises ARCHETYPE_FLOOR_MIN_UB cleanly
+        nek_ub = deck_builder.build_deck(conn=conn, commander_name="Nekusar, the Mindrazer", bracket=2, budget="ultra_budget", house_rules=["no_combos"])
+        _assert_legal_budget_deck(nek_ub, set(nek_ub["commander"]["color_identity"]), max_price=50.0)
+    finally:
+        conn.close()

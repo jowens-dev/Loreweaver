@@ -38,6 +38,8 @@ try:
         has_counter_plan,
         has_triggered_lifegain_output,
         is_cmd_damage_death_commander,
+        is_saboteur_commander,
+        is_topdeck_commander,
         score_commander_payoff_alignment,
         is_spell_redirect_search_commander,
     )
@@ -64,6 +66,8 @@ except ImportError:
         has_counter_plan,
         has_triggered_lifegain_output,
         is_cmd_damage_death_commander,
+        is_saboteur_commander,
+        is_topdeck_commander,
         score_commander_payoff_alignment,
         is_spell_redirect_search_commander,
     )
@@ -1373,6 +1377,13 @@ ARCHETYPE_PAYOFF_STAPLES: dict[str, list[str]] = {
         "Haunting Voyage",
         "Dread Return",
         "Unburial Rites",
+        "Necromantic Selection",
+        "Command the Dreadhorde",
+        "Beacon of Unrest",
+        "Zombify",
+        "Vigor Mortis",
+        "Incarnation Technique",
+        "Bringer of the Last Gift",
     ],
     "hand_size": [
         "Psychosis Crawler",
@@ -1662,6 +1673,288 @@ ARCHETYPE_PAYOFF_STAPLES: dict[str, list[str]] = {
         "Mulldrifter",
         "Underrealm Lich",
     ],
+    "topdeck_library_manip": [
+        "Brainstorm",
+        "Ponder",
+        "Preordain",
+        "Scroll Rack",
+        "Sensei's Divining Top",
+        "Sylvan Library",
+        "Future Sight",
+        "Magus of the Future",
+        "The Reality Chip",
+        "Crystal Ball",
+        "Soothsaying",
+        "Mystic Speculation",
+        "Courser of Kruphix",
+        "Augur of Autumn",
+        "Experimental Frenzy",
+        "Bolas's Citadel",
+        "Opt",
+        "Consider",
+        "Serum Visions",
+        "Portent",
+        "Predict",
+        "Eligeth, Crossroads Augur",
+        "Eyes Everywhere",
+        "Netherese Puzzle-Ward",
+        "Precognition Field",
+        "One with the Multiverse",
+        "Reason // Believe",
+        "Noxious Revival",
+        "Reclaim",
+    ],
+    "combat_damage_to_player": [
+        "Whispersilk Cloak",
+        "Trailblazer's Boots",
+        "Aqueous Form",
+        "Key to the City",
+        "Prowler's Helm",
+        "Slip Through Space",
+        "Distortion Strike",
+        "Artful Dodge",
+        "Dauthi Embrace",
+        "Brotherhood Regalia",
+        "Winged Boots",
+        "Fireshrieker",
+        "Duelist's Heritage",
+        "Flaming Fist",
+        "Battle Mastery",
+        "Embercleave",
+        "Silverblade Paladin",
+        "Temur Battle Rage",
+        "Lizard Blades",
+        "Combat Celebrant",
+        "Port Razer",
+        "Seize the Day",
+        "World at War",
+        "Scourge of the Throne",
+        "Dictate of the Twin Gods",
+        "Gratuitous Violence",
+        "Spirit Mantle",
+        "Unquestioned Authority",
+        "Steel of the Godhead",
+        "Fleetfeather Sandals",
+        "Hot Soup",
+    ],
+    "spellslinger": [
+        "Guttersnipe",
+        "Young Pyromancer",
+        "Talrand, Sky Summoner",
+        "Murmuring Mystic",
+        "Monastery Mentor",
+        "Third Path Iconoclast",
+        "Storm-Kiln Artist",
+        "Archmage Emeritus",
+        "Veyran, Voice of Duality",
+        "Kess, Dissident Mage",
+        "Goblin Electromancer",
+        "Nightscape Familiar",
+        "Fiery Inscription",
+        "Erebor Flamesmith",
+        "Firebrand Archer",
+        "Thermo-Alchemist",
+        "Kessig Flamebreather",
+        "Coruscation Mage",
+        "Crackling Drake",
+        "Frantic Search",
+        "Faithless Looting",
+        "Consider",
+        "Opt",
+        "Ponder",
+        "Preordain",
+    ],
+    "equipment_voltron": [
+        "Puresteel Paladin",
+        "Sram, Senior Edificer",
+        "Sigarda's Aid",
+        "Forge Anew",
+        "Brass Squire",
+        "Open the Armory",
+        "Nettlecyst",
+        "Cranial Plating",
+        "All That Glitters",
+        "Swiftfoot Boots",
+        "Masterwork of Ingenuity",
+        "Loxodon Warhammer",
+        "Behemoth Sledge",
+        "Danitha Capashen, Paragon",
+        "Bruenor Battlehammer",
+        "Armory Automaton",
+        "Reyav, Master Smith",
+        "Koll, the Forgemaster",
+        "Astor, Bearer of Blades",
+        "Colossus Hammer",
+        "Sword of the Animist",
+        "Mask of Memory",
+    ],
+    "artifact_matters": [
+        "Foundry Inspector",
+        "Jhoira's Familiar",
+        "Etherium Sculptor",
+        "Enthusiastic Mechanaut",
+        "Padeem, Consul of Innovation",
+        "Sai, Master Thopterist",
+        "Emry, Lurker of the Loch",
+        "Jhoira, Weatherlight Captain",
+        "Thought Monitor",
+        "Thoughtcast",
+        "Shimmer Dragon",
+        "Kappa Cannoneer",
+        "Myr Battlesphere",
+        "Reckless Fireweaver",
+        "Ingenious Artillerist",
+        "Hedron Detonator",
+        "Marionette Apprentice",
+        "Disciple of the Vault",
+        "Mirrodin Besieged",
+        "Efficient Construction",
+        "Scrap Trawler",
+        "Myr Retriever",
+        "Junk Diver",
+    ],
+    "graveyard_value": [
+        "Stitcher's Supplier",
+        "Satyr Wayfinder",
+        "Grisly Salvage",
+        "Mulch",
+        "Millikin",
+        "Deranged Assistant",
+        "Perpetual Timepiece",
+        "Syr Konrad, the Grim",
+        "Kessig Cagebreakers",
+        "Old Stickfingers",
+        "Eternal Witness",
+        "Timeless Witness",
+        "Skullwinder",
+        "Victimize",
+        "Dread Return",
+        "Unburial Rites",
+        "Life from the Loam",
+    ],
+    "card_draw_engine": [
+        "Psychosis Crawler",
+        "Chasm Skulker",
+        "Proft's Eidetic Memory",
+        "Wizard Class",
+        "Jolrael, Mwonvuli Recluse",
+        "Ominous Seas",
+        "Oneirophage",
+        "Faerie Vandal",
+        "Nadir Kraken",
+        "Body of Knowledge",
+        "Sturmgeist",
+        "Thought Vessel",
+        "Decanter of Endless Water",
+        "Lorescale Coatl",
+        "Empyrial Plate",
+    ],
+    "self_discard_looting": [
+        "Containment Construct",
+        "Conspiracy Theorist",
+        "Archfiend of Ifnir",
+        "Feast of Sanity",
+        "Drake Haven",
+        "Faith of the Devoted",
+        "Currency Converter",
+        "Bag of Holding",
+        "Shadow of the Grave",
+        "Library of Leng",
+        "Oskar, Rubbish Reclaimer",
+        "Anje's Ravager",
+        "Big Score",
+        "Unexpected Windfall",
+        "Thrill of Possibility",
+        "Cathartic Reunion",
+        "Faithless Looting",
+        "Frantic Search",
+    ],
+    "planeswalker_superfriends": [
+        "Oath of Teferi",
+        "The Chain Veil",
+        "Ichormoon Gauntlet",
+        "Flux Channeler",
+        "Evolution Sage",
+        "Deepglow Skate",
+        "Carth the Lion",
+        "Lae'zel, Vlaakith's Champion",
+        "Djeru, With Eyes Open",
+        "Call the Gatewatch",
+        "Ignite the Beacon",
+        "Oath of Gideon",
+        "Oath of Nissa",
+        "Contentious Plan",
+        "Experimental Augury",
+        "Tekuthal, Inquiry Dominus",
+        "Throne of Geth",
+    ],
+    "burn_group_slug": [
+        "Torbran, Thane of Red Fell",
+        "Fiendish Duo",
+        "Dictate of the Twin Gods",
+        "Gratuitous Violence",
+        "Mechanized Warfare",
+        "Roiling Vortex",
+        "Sulfuric Vortex",
+        "Rampaging Ferocidon",
+        "Harsh Mentor",
+        "Sanctum of Stone Fangs",
+        "Court of Ire",
+        "Mogis, God of Slaughter",
+        "Syr Konrad, the Grim",
+        "Coruscation Mage",
+        "Erebor Flamesmith",
+        "Firebrand Archer",
+        "Kessig Flamebreather",
+        "Guttersnipe",
+        "Impact Tremors",
+    ],
+    "exile_cascade": [
+        "Laelia, the Blade Reforged",
+        "Prosper, Tome-Bound",
+        "Vega, the Watcher",
+        "Plargg and Nassari",
+        "Iraxxa, Empress of Mars",
+        "Flamekin Herald",
+        "Imoti, Celebrant of Bounty",
+        "The Flux",
+        "Memory Worm",
+        "Commander Liara Portyr",
+        "Wild-Magic Sorcerer",
+        "Nalfeshnee",
+    ],
+    "extra_combat_aggro": [
+        "Combat Celebrant",
+        "Port Razer",
+        "Seize the Day",
+        "World at War",
+        "Scourge of the Throne",
+        "Response // Resurgence",
+        "Waves of Aggression",
+        "Fury of the Horde",
+        "Angrath's Marauders",
+        "Berserkers' Onslaught",
+        "Duelist's Heritage",
+        "Flaming Fist",
+        "Godo, Bandit Warlord",
+        "Moraug, Fury of Akoum",
+    ],
+    "mana_big_spells": [
+        "Gilanra, Caller of Wirewood",
+        "Imoti, Celebrant of Bounty",
+        "Up the Beanstalk",
+        "Garruk's Uprising",
+        "Elemental Bond",
+        "Return of the Wildspeaker",
+        "Goreclaw, Terror of Qal Sisma",
+        "Gilded Lotus",
+        "Hedron Archive",
+        "Worn Powerstone",
+        "Mana Reflection",
+        "Unbound Flourishing",
+        "Skyshroud Claim",
+        "Explosive Vegetation",
+    ],
 }
 
 ARCHETYPE_FLOOR_MIN: dict[str, int] = {
@@ -1688,6 +1981,27 @@ ARCHETYPE_FLOOR_MIN: dict[str, int] = {
     "creature_etb_swarm": 5,
     "graveyard_permanents": 4,
     "commander_damage_death": 3,
+    "topdeck_library_manip": 4,
+    "combat_damage_to_player": 4,
+    "spellslinger": 4,
+    "equipment_voltron": 4,
+    "artifact_matters": 4,
+    "graveyard_value": 3,
+    "card_draw_engine": 3,
+    "self_discard_looting": 3,
+    "planeswalker_superfriends": 4,
+    "burn_group_slug": 3,
+    "exile_cascade": 4,
+    "extra_combat_aggro": 3,
+    "mana_big_spells": 3,
+}
+
+# Thin-pool floor overrides applied at ultra_budget ($2.50/card cap) so floors remain achievable
+ARCHETYPE_FLOOR_MIN_UB: dict[str, int] = {
+    "draw_punish_wheels": 3,
+    "mass_reanimation": 3,
+    "spell_redirect_search": 3,
+    "hellbent_madness": 3,
 }
 
 # Deterministic iteration order so core primary engines always secure floor slots first
@@ -1715,6 +2029,19 @@ ARCHETYPE_PRIORITY: list[str] = [
     "lifegain",
     "group_slug_bleed",
     "token_payoff",
+    "topdeck_library_manip",
+    "combat_damage_to_player",
+    "equipment_voltron",
+    "planeswalker_superfriends",
+    "spellslinger",
+    "artifact_matters",
+    "exile_cascade",
+    "graveyard_value",
+    "self_discard_looting",
+    "burn_group_slug",
+    "extra_combat_aggro",
+    "card_draw_engine",
+    "mana_big_spells",
 ]
 
 
@@ -1724,11 +2051,14 @@ def _order_archetypes(archetypes: set[str] | list[str]) -> list[str]:
     ordered = [a for a in ARCHETYPE_PRIORITY if a in arch_set]
     tribes = sorted(a for a in arch_set if a.startswith("tribal:"))
     extras = sorted(a for a in arch_set if a not in ARCHETYPE_PRIORITY and not a.startswith("tribal:"))
-    # Put tribal ahead of secondary token_payoff so Edgar/Lathril/Krenko/Wilhelt secure tribal lords
-    if "token_payoff" in ordered and tribes:
-        idx = ordered.index("token_payoff")
-        return ordered[:idx] + tribes + ordered[idx:] + extras
-    return ordered + tribes + extras
+    # Put tribal ahead of secondary token_payoff & combat_damage_to_player so tribal lords always secure slots first
+    tribes_and_extras = tribes + extras
+    if tribes:
+        for anchor in ("token_payoff", "topdeck_library_manip", "combat_damage_to_player"):
+            if anchor in ordered:
+                idx = ordered.index(anchor)
+                return ordered[:idx] + tribes + ordered[idx:] + extras
+    return ordered + tribes_and_extras
 
 
 def detect_commander_archetypes(
@@ -1898,6 +2228,63 @@ def detect_commander_archetypes(
 
     if bool(re.search(r"(?:play\s+a\s+land\s+and\s+)?cast\s+(?:a\s+permanent\s+spell|creature\s+spells)[^\n]*from\s+your\s+graveyard", cmd_o)):
         archetypes.add("graveyard_permanents")
+
+    # --- Part 2: topdeck_library_manip & combat_damage_to_player (saboteur) ---
+    if is_topdeck_commander(cmd_vec) and "attack_triggers" not in archetypes:
+        archetypes.add("topdeck_library_manip")
+
+    if is_saboteur_commander(cmd_vec) and not (archetypes & {"death_triggers", "commander_damage_death", "draw_punish_wheels", "evasive_ninjutsu"}):
+        archetypes.add("combat_damage_to_player")
+
+    # --- Part 1: map remaining specific ontology events to real build-around archetypes ---
+    non_innate_p = set(cmd_vec.produces.keys()) - cmd_vec.innate_produces
+    cons_ev = set(cmd_vec.consumes.keys())
+    all_spec_ev = non_innate_p | cons_ev
+
+    if "equipment_attach" in all_spec_ev or "equipment" in pt or "voltron" in pt:
+        archetypes.add("equipment_voltron")
+
+    if "planeswalker_loyalty" in all_spec_ev or (intents and intents.get("is_planeswalker_theme")):
+        archetypes.add("planeswalker_superfriends")
+
+    if (
+        "instant_sorcery_cast" in cons_ev
+        or bool(re.search(r"\bmagecraft\b|whenever\s+you\s+cast\s+(?:an\s+instant|a\s+sorcery|a\s+noncreature|your\s+second\s+spell)", cmd_o))
+    ):
+        archetypes.add("spellslinger")
+
+    if (
+        ({"artifact_cast", "artifact_etb", "artifact_dies", "non_treasure_artifact_token"} & all_spec_ev)
+        and "spell_redirect_search" not in archetypes
+        and ("artifact" in cmd_o or "non_treasure_artifact_token" in all_spec_ev)
+    ):
+        archetypes.add("artifact_matters")
+
+    if "spell_from_exile" in all_spec_ev and "exile_treasure" not in archetypes and "spell_redirect_search" not in archetypes:
+        archetypes.add("exile_cascade")
+
+    # Fallback coverage for specific-event commanders with no primary archetype yet (avoids diluting existing decks)
+    if not archetypes:
+        if {"graveyard_fill", "graveyard_reanimate", "graveyard_permanent_cast"} & all_spec_ev:
+            archetypes.add("graveyard_value")
+        elif "card_discard_self" in all_spec_ev and "discard a card with mana value" not in cmd_o:
+            archetypes.add("self_discard_looting")
+        elif "life_loss_opponent" in all_spec_ev:
+            archetypes.add("burn_group_slug")
+        elif "attack_trigger" in all_spec_ev:
+            archetypes.add("extra_combat_aggro")
+        elif "targeted_creature_spell" in cons_ev:
+            archetypes.add("spellslinger")
+        elif "card_draw_self" in all_spec_ev or "hand_size_high" in cons_ev:
+            archetypes.add("card_draw_engine")
+        elif "mana_ramp" in all_spec_ev:
+            archetypes.add("mana_big_spells")
+        elif "spell_cast_any" in all_spec_ev:
+            archetypes.add("spellslinger")
+        elif "combat_damage_evasion" in all_spec_ev:
+            archetypes.add("combat_damage_to_player")
+        elif {"blink_flicker", "self_bounce"} & cons_ev:
+            archetypes.add("blink_etb")
 
     return archetypes
 
@@ -2165,6 +2552,14 @@ def score_synergy(
         matched_archetype = True
     if "graveyard_permanents" in arch_set and "payoff_on_gy_permanent" in cand_vec.tags:
         score += 50.0
+        matched_archetype = True
+    if "topdeck_library_manip" in arch_set and (
+        "topdeck_enabler" in cand_vec.tags or "payoff_on_topdeck" in cand_vec.tags
+    ):
+        score += 18.0
+        matched_archetype = True
+    if "combat_damage_to_player" in arch_set and "payoff_on_saboteur" in cand_vec.tags:
+        score += 12.0
         matched_archetype = True
 
     # 11. Artifacts / Equipment / Voltron (split Equipment vs Artifact; bare type-line gets tiebreaker only, NEVER matched_archetype/+15)
@@ -2847,6 +3242,58 @@ def query_targeted_synergy_candidates(
             t_payoffs, t_creatures = query_tribal_payoffs_and_creatures(conn, allowed_colors, tribe)
             targeted.extend(t_payoffs)
             targeted.extend(t_creatures)
+
+    if "topdeck_library_manip" in archetypes:
+        sql = f"""
+            SELECT id, name, name_lower, mana_cost, cmc, type_line, types,
+                   subtypes, colors, color_identity, oracle_text, flavor_text,
+                   set_code, set_type, layout, reprint, keywords, image_url, edhrec_rank,
+                   is_commander, commander_legal
+            FROM cards
+            WHERE color_identity IN ({placeholders})
+              AND commander_legal = 1
+              AND edhrec_rank IS NOT NULL
+              AND (
+                oracle_text LIKE '%scry %'
+                OR oracle_text LIKE '%surveil %'
+                OR oracle_text LIKE '%on top of your library%'
+                OR oracle_text LIKE '%from the top of your library%'
+                OR oracle_text LIKE '%whenever you scry%'
+                OR oracle_text LIKE '%whenever you surveil%'
+                OR oracle_text LIKE '%Miracle {{%'
+                OR oracle_text LIKE '%Miracle —%'
+              )
+            ORDER BY edhrec_rank ASC LIMIT 60
+        """
+        cursor.execute(sql, legal_ids)
+        targeted.extend([db.parse_card_row(r) for r in cursor.fetchall()])
+
+    if "combat_damage_to_player" in archetypes:
+        sql = f"""
+            SELECT id, name, name_lower, mana_cost, cmc, type_line, types,
+                   subtypes, colors, color_identity, oracle_text, flavor_text,
+                   set_code, set_type, layout, reprint, keywords, image_url, edhrec_rank,
+                   is_commander, commander_legal
+            FROM cards
+            WHERE color_identity IN ({placeholders})
+              AND commander_legal = 1
+              AND edhrec_rank IS NOT NULL
+              AND (
+                oracle_text LIKE '%equipped creature%can''t be blocked%'
+                OR oracle_text LIKE '%enchanted creature%can''t be blocked%'
+                OR oracle_text LIKE '%target creature%can''t be blocked%'
+                OR oracle_text LIKE '%landwalk%'
+                OR oracle_text LIKE '%has%double strike%'
+                OR oracle_text LIKE '%gains%double strike%'
+                OR oracle_text LIKE '%double strike until end of turn%'
+                OR oracle_text LIKE '%additional combat phase%'
+                OR oracle_text LIKE '%extra combat phase%'
+                OR oracle_text LIKE '%double that damage%'
+              )
+            ORDER BY edhrec_rank ASC LIMIT 60
+        """
+        cursor.execute(sql, legal_ids)
+        targeted.extend([db.parse_card_row(r) for r in cursor.fetchall()])
 
     if "commander_damage_death" in archetypes:
         sql = f"""
@@ -3737,7 +4184,11 @@ def build_deck(
                 continue
 
             arch_staples = ARCHETYPE_PAYOFF_STAPLES.get(arch, [])
-            arch_target = ARCHETYPE_FLOOR_MIN.get(arch, 3)
+            arch_target = (
+                ARCHETYPE_FLOOR_MIN_UB.get(arch, ARCHETYPE_FLOOR_MIN.get(arch, 3))
+                if budget == "ultra_budget"
+                else ARCHETYPE_FLOOR_MIN.get(arch, 3)
+            )
             arch_count = sum(1 for nm in arch_staples if nm.lower() in deck_cards)
             for s_name in arch_staples:
                 if arch_count >= arch_target or floor_added_total >= floor_total_cap:

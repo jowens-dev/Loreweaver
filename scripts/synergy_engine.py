@@ -272,6 +272,37 @@ MECHANICAL_TAG_PATTERNS: dict[str, list[str]] = {
         r"for\s+each\s+1\s+life\s+you\s+gained",
         r"if\s+you\s+gained\s+life\s+this\s+turn",
     ],
+    "payoff_on_topdeck": [
+        r"(?:play|cast)\s+[^\n.]{0,45}\bfrom\s+the\s+top\s+of\s+your\s+library",
+        r"whenever\s+you\s+scry\b",
+        r"whenever\s+you\s+surveil\b",
+        r"whenever\s+you\s+reveal\s+(?:a|an|the\s+top|one\s+or\s+more)\s+[^\n.]{0,35}\bfrom\s+(?:the\s+top\s+of\s+)?your\s+library",
+        r"\bmiracle\s*(?:\{|—)",
+        r"when(?:ever)?\s+you\s+put\s+(?:a|one\s+or\s+more)\s+cards?\s+on\s+top\s+of\s+your\s+library",
+    ],
+    "topdeck_enabler": [
+        r"\bscry\s*(?:\d+|x)\b",
+        r"\bsurveil\s*(?:\d+|x)\b",
+        r"put\s+(?:a|an|it|them|those|target|up\s+to\s+\w+|that|one|two|three|any\s+number\s+of|the\s+rest)[^\n.]{0,55}\bon\s+top\s+of\s+your\s+library",
+        r"(?:look\s+at\s+the\s+top\s+(?:card|(?:\w+|\d+)\s+cards)|reorder\s+the\s+top\s+[^\n.]{0,20}cards?)\s+of\s+your\s+library[^\n.]{0,45}(?:any\s+order|put\s+(?:it|them)\s+back)",
+        r"look\s+at\s+the\s+top\s+card\s+of\s+your\s+library\s+any\s+time",
+        r"reveal\s+the\s+top\s+card\s+of\s+your\s+library",
+    ],
+    "payoff_on_saboteur": [
+        r"(?:equipped|enchanted|target)\s+creature[^\n.]{0,55}can'?t\s+be\s+blocked\b",
+        r"(?:equipped|enchanted|target)\s+creature[^\n.]{0,55}\b(?:has|gains?)\s+(?:[a-z]+\s+and\s+)?(?:flying|menace|shadow|fear|intimidate|horsemanship|skulk)\b",
+        r"(?:equipped|enchanted|target)\s+creature\s+(?:has|gains?)\s+(?:[a-z]+\s+)*landwalk\b",
+        r"(?:equipped|enchanted|target)\s+creature\s+(?:has|gains?)\s+protection\s+from\s+creatures\b",
+        r"(?:other\s+|attacking\s+)?creatures\s+you\s+control\s+(?:can'?t\s+be\s+blocked|(?:have|gain)\s+(?:[a-z]+\s+and\s+)?(?:flying|menace|shadow|fear|intimidate|horsemanship|skulk)\b)",
+        r"(?:equipped|enchanted|target|up\s+to\s+\w+\s+target)(?:\s+attacking|\s+blocking)?\s+creature[^\n.]{0,45}\b(?:has|have|gains?)\s+(?:[a-z]+\s+and\s+)?double\s+strike\b",
+        r"target\s+attacking\s+creature\.\s*if\s+you\s+do,\s*it\s+gains\s+(?:[a-z]+\s+and\s+)?double\s+strike\b",
+        r"commander\s+creatures?\s+you\s+own[^\n]{0,75}\bgains?\s+(?:[a-z]+\s+and\s+)?double\s+strike\b",
+        r"paired\s+with\s+another\s+creature[^\n.]{0,35}\bdouble\s+strike\b",
+        r"(?:other\s+|attacking\s+)?creatures\s+you\s+control[^\n.]{0,35}\b(?:have|gain)\s+(?:[a-z]+\s+and\s+)?double\s+strike\b",
+        r"\b(?:additional|extra)\s+combat\s+phase\b",
+        r"if\s+a\s+(?:source|red\s+source|creature)[^\n.]{0,60}would\s+deal\s+(?:combat\s+)?damage\s+to\s+(?:an?\s+opponent|a\s+player|a\s+permanent)[^\n.]{0,45}(?:double\s+that\s+damage|deals?\s+double\s+that\s+damage|deals?\s+twice\s+that\s+much\s+damage)",
+        r"if\s+a\s+creature\s+you\s+control\s+would\s+deal\s+combat\s+damage[^\n.]{0,45}(?:double|twice\s+that\s+much)",
+    ],
     "payoff_on_cmd_damage_death": [
         r"(?:equipped|enchanted)\s+(?:creature|permanent)[^\n.]*\b(?:have|has|gains?)\s+(?:[a-z]+\s+and\s+)?deathtouch\b",
         r"(?:commanders?|commander\s+creatures?|other\s+(?:tapped\s+|attacking\s+)?creatures|(?:tapped\s+|attacking\s+)?creatures)\s+you\s+(?:control|own)[^\n.]*\b(?:have|has|gains?)\s+(?:[a-z]+\s+and\s+)?deathtouch\b",
@@ -382,7 +413,7 @@ class CardVector:
     innate_outputs: set[str] = field(default_factory=set)
     is_permanent: bool = False
     is_repeatable: bool = False
-    # v2 Producer/Consumer Graph Ontology fields (45+ structured event types)
+    # v2 Producer/Consumer Graph Ontology fields (48 structured event types)
     produces: dict[str, float] = field(default_factory=dict)
     consumes: dict[str, float] = field(default_factory=dict)
     innate_produces: set[str] = field(default_factory=set)
@@ -391,7 +422,7 @@ class CardVector:
 
 
 # =============================================================================
-# Loreweaver Synergy Engine v2: 46-Event Producer / Consumer Tag Ontology
+# Loreweaver Synergy Engine v2: 48-Event Producer / Consumer Tag Ontology
 # =============================================================================
 
 ONTOLOGY_EVENTS: list[str] = [
@@ -441,6 +472,8 @@ ONTOLOGY_EVENTS: list[str] = [
     "planeswalker_loyalty",
     "equipment_attach",
     "commander_damage_death",
+    "topdeck_library_manip",
+    "combat_damage_to_player",
 ]
 
 EVENT_LABELS: dict[str, str] = {
@@ -490,6 +523,8 @@ EVENT_LABELS: dict[str, str] = {
     "planeswalker_loyalty": "planeswalker loyalty",
     "equipment_attach": "equipment/aura attach",
     "commander_damage_death": "commander-damage death",
+    "topdeck_library_manip": "topdeck/library manipulation",
+    "combat_damage_to_player": "combat-damage-to-player (saboteur)",
 }
 
 # Generic subtypes that should NOT auto-form tribal edges unless commander explicitly cares
@@ -702,6 +737,8 @@ PRODUCES_PATTERNS: dict[str, list[str]] = {
         r"attach\s+[^\n.]{0,30}to\s+target\s+creature",
     ],
     "commander_damage_death": MECHANICAL_TAG_PATTERNS["payoff_on_cmd_damage_death"],
+    "topdeck_library_manip": MECHANICAL_TAG_PATTERNS["topdeck_enabler"],
+    "combat_damage_to_player": MECHANICAL_TAG_PATTERNS["payoff_on_saboteur"],
 }
 
 # Structured CONSUMES patterns: card triggers on / pays off / needs this event
@@ -913,6 +950,12 @@ CONSUMES_PATTERNS: dict[str, list[str]] = {
     "commander_damage_death": [
         r"whenever\s+a\s+creature\s+(?:dealt\s+damage|damaged)\s+by\s+(?:~|this\s+creature)\s+this\s+turn\s+dies",
     ],
+    "topdeck_library_manip": MECHANICAL_TAG_PATTERNS["payoff_on_topdeck"],
+    "combat_damage_to_player": [
+        r"whenever\s+(?:~|this\s+creature|your\s+commander|a\s+commander\s+you\s+control|equipped\s+creature|enchanted\s+creature)\s+deals?\s+combat\s+damage\s+to\s+(?:a\s+player|an\s+opponent)",
+        r"whenever\s+(?:one\s+or\s+more|a)\s+(?:[a-z]+\s+)?(?:creatures?|[a-z]+)\s+you\s+control\s+deals?\s+combat\s+damage\s+to\s+(?:a\s+player|an\s+opponent)",
+        r"whenever\s+a\s+creature\s+deals?\s+combat\s+damage\s+to\s+one\s+of\s+your\s+opponents",
+    ],
 }
 
 # Precompile ontology regexes once at module import for speed
@@ -980,6 +1023,25 @@ def is_spell_redirect_search_commander(cmd_vec: CardVector) -> bool:
 def is_cmd_damage_death_commander(cmd_vec: CardVector) -> bool:
     """Return True for commanders that trigger when a creature dealt damage by them dies."""
     return "commander_damage_death" in cmd_vec.consumes
+
+
+def is_topdeck_commander(cmd_vec: CardVector) -> bool:
+    """Return True for commanders that manipulate or cast from the top of the library."""
+    return (
+        "topdeck_library_manip" in cmd_vec.consumes
+        or (
+            "topdeck_library_manip" in cmd_vec.produces
+            and bool(re.search(
+                r"(?:scry\s*(?:\d+|x)|surveil\s*(?:\d+|x)|top\s+(?:card|\w+\s+cards)\s+of\s+your\s+library|on\s+top\s+of\s+your\s+library)",
+                cmd_vec.oracle_text,
+            ))
+        )
+    )
+
+
+def is_saboteur_commander(cmd_vec: CardVector) -> bool:
+    """Return True for commanders with saboteur ('deals combat damage to a player/opponent') triggers."""
+    return "combat_damage_to_player" in cmd_vec.consumes
 
 
 def has_triggered_lifegain_output(cmd_vec: CardVector) -> bool:
@@ -1262,6 +1324,33 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
         consumes["creature_dies"] = max(consumes.get("creature_dies", 0.0), 2.0)
     if "commander_damage_death" in consumes:
         consumes["commander_damage_death"] = 1.5
+    if "combat_damage_to_player" in produces:
+        # Exclude defensive/removal clauses that say "loses flying/double strike" without granting evasion/double strike
+        if (
+            re.search(r"\bloses?\s+(?:flying|menace|shadow|fear|intimidate|horsemanship|skulk|double\s+strike)\b", norm_oracle)
+            and not re.search(
+                r"\b(?:can'?t\s+be\s+blocked|landwalk|protection\s+from\s+creatures|"
+                r"(?:has|have|gains?)\s+(?:[a-z]+\s+and\s+)?(?:flying|menace|shadow|fear|intimidate|horsemanship|skulk|double\s+strike)|"
+                r"additional\s+combat|extra\s+combat|double\s+that\s+damage)\b",
+                norm_oracle,
+            )
+        ):
+            produces.pop("combat_damage_to_player", None)
+    if "combat_damage_to_player" in consumes:
+        consumes["combat_damage_to_player"] = 1.5
+    if "topdeck_library_manip" in produces:
+        # Exclude opponent-only reveals that have no scry/surveil/self-topdeck setup
+        if "opponent reveals" in norm_oracle and not re.search(r"\b(?:scry|surveil|top\s+(?:card|(?:\w+|\d+)\s+cards)\s+of\s+your\s+library|on\s+top\s+of\s+your\s+library)\b", norm_oracle):
+            produces.pop("topdeck_library_manip", None)
+    if "topdeck_library_manip" in consumes:
+        consumes["topdeck_library_manip"] = max(consumes.get("topdeck_library_manip", 0.0), 1.5)
+    # Keep directional tags strictly aligned with stripped-reminder produces/consumes
+    if "combat_damage_to_player" not in produces:
+        tags.discard("payoff_on_saboteur")
+    if "topdeck_library_manip" not in produces:
+        tags.discard("topdeck_enabler")
+    if "topdeck_library_manip" not in consumes:
+        tags.discard("payoff_on_topdeck")
     if "payoff_on_lifegain" in tags:
         # Exclude draft-chaff temporary combat-keyword/stat triggers until end of turn
         # unless the card also carries a genuine lifegain payoff clause.
@@ -1648,6 +1737,20 @@ def score_commander_payoff_alignment(
         bonus += 80.0
         notes.append(f"Self-sacrificing/recurring permanent reusable via {cmd_vec.name}")
 
+    # 21. Topdeck / library manipulation (directional: setup feeds cast-from-top; payoffs reward scry/surveil)
+    if is_topdeck_commander(cmd_vec):
+        if "topdeck_library_manip" in cmd_vec.consumes and "topdeck_enabler" in cand_vec.tags:
+            bonus += 35.0
+            notes.append(f"Sets up the top of your library for {cmd_vec.name}")
+        if "topdeck_library_manip" in cmd_vec.produces and "payoff_on_topdeck" in cand_vec.tags:
+            bonus += 35.0
+            notes.append(f"Pays off topdeck manipulation from {cmd_vec.name}")
+
+    # 22. Saboteur / combat-damage-to-player triggers (enablers specifically help commander connect)
+    if is_saboteur_commander(cmd_vec) and "payoff_on_saboteur" in cand_vec.tags:
+        bonus += 30.0
+        notes.append(f"Helps {cmd_vec.name} connect for combat-damage triggers")
+
     return (bonus, notes)
 
 
@@ -1856,6 +1959,8 @@ _EVENT_EDGE_WEIGHTS: dict[str, float] = {
     "equipment_attach": 1.8,
     "mana_ramp": 0.9,
     "commander_damage_death": 1.9,
+    "topdeck_library_manip": 1.9,
+    "combat_damage_to_player": 1.9,
 }
 
 
@@ -2139,6 +2244,12 @@ def compute_marginal_graph_gain(
         if ev == "commander_damage_death":
             if sat > 4.5:
                 extra_drag += min(1.5, prod_w) * (sat - 4.5) * 12.0 * red_scale
+        elif ev == "combat_damage_to_player":
+            if sat > 5.0:
+                extra_drag += min(1.5, prod_w) * (sat - 5.0) * 10.0 * red_scale
+        elif ev == "topdeck_library_manip":
+            if sat > 6.5:
+                extra_drag += min(1.5, prod_w) * (sat - 6.5) * 8.0 * red_scale
         else:
             thresh = 14.0 if ev in core_events else 8.0
             if sat > thresh:
