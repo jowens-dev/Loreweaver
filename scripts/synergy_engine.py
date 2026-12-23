@@ -844,6 +844,8 @@ CONSUMES_PATTERNS: dict[str, list[str]] = {
         r"(?:if\s+(?:an\s+effect(?:\s+you\s+control)?|you)\s+|first\s+time\s+you\s+)would\s+create\s+(?![^\n.]*under\s+an\s+opponent'?s\s+control)[^\n.]{0,60}?\btokens?\b[^\n.]{0,110}\binstead\b",
         r"twice\s+that\s+many\s+of\s+those\s+tokens",
         r"whenever\s+you\s+create\s+[^\n.]{0,30}token",
+        r"whenever\s+(?:a|another)\s+creature\s+you\s+control\s+enters(?![^\n.]{0,25}if\s+(?:you\s+cast|it\s+wasn'?t\s+a\s+token))[^\n.]{0,40}deals?\s+\d+\s+damage\s+to\s+each\s+opponent",
+        r"equipped\s+creature\s+gets?\s+\+\d+/-1\b[\s\S]{0,80}whenever\s+equipped\s+creature\s+dies,\s*(?:you\s+may\s+)?draw\s+(?:a|two|\d+)\s+cards?",
         r"creatures\s+you\s+control\s+get\s+\+[1-9]/\+[1-9]",
         r"draw\s+a\s+card\s+for\s+each\s+creature\s+you\s+control",
     ],
@@ -936,6 +938,7 @@ CONSUMES_PATTERNS: dict[str, list[str]] = {
     ],
     "instant_sorcery_cast": [
         r"whenever\s+you\s+cast\s+an\s+instant\s+or\s+sorcery",
+        r"instant\s+or\s+sorcery\s+spell\s+you\s+cast\s+has\s+conspire",
         r"\bmagecraft\b|\bprowess\b",
     ],
     "creature_cast": [
@@ -1069,6 +1072,23 @@ def is_spell_redirect_search_commander(cmd_vec: CardVector) -> bool:
         and "same name" in o
         and ("search your graveyard" in o or "search your library" in o)
     )
+
+
+_SELF_RETURN_DEATH_RE = re.compile(
+    r"when\s+(?:~|this\s+creature|this\s+permanent|this\s+god)\s+dies,\s*return\s+(?:it|~|this\s+creature|this\s+permanent|this\s+god)\s+to\s+its\s+owner'?s\s+hand[^\n.]*\.?",
+    re.IGNORECASE,
+)
+
+_CREATURE_TOKEN_PRODUCER_RE = re.compile(
+    r"\b(?:creature|spirit|goblin|zombie|elf|soldier|insect|snake|saproling|squirrel|vampire|thopter|servo|myr|pest|illusion|cat|dog|bird|human|knight|angel|demon|dragon|wizard|elemental|shark|octopus|fish|beast|wolf|copy)\s+tokens?\b"
+    r"|token\s+that(?:'s\s+a|\s+are)\s+cop(?:y|ies)\s+of\s+(?:that|target|a)\s+creature",
+    re.IGNORECASE,
+)
+
+
+def strip_self_return_death_clauses(oracle_text: str) -> str:
+    """Strip ONLY self-anchored 'When ~ dies, return it to its owner's hand' clauses."""
+    return _SELF_RETURN_DEATH_RE.sub("", oracle_text or "")
 
 
 def is_cmd_damage_death_commander(cmd_vec: CardVector) -> bool:
@@ -1395,6 +1415,8 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
     has_non_p1p1_counter_type = bool(
         re.search(r"\b(?:loyalty|poison|experience|charge)\s+counters?\b", clean_oracle)
     )
+    is_legendary_card = "legendary" in type_line
+    sac_check_oracle = strip_self_return_death_clauses(norm_oracle) if is_legendary_card else norm_oracle
     for ev, pats in _COMPILED_CONSUMES.items():
         if ev in {"graveyard_fill", "graveyard_reanimate"} and is_spell_redirect:
             continue
@@ -1405,9 +1427,10 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
         if ev in {"counter_placed", "counter_amplification"} and not card_has_counter_plan:
             # Incidental self-counter rewards (Korvold/Yahenni/Grimgrin) must not consume counter engines
             continue
+        target_text = sac_check_oracle if ev == "sacrifice_outlet" else norm_oracle
         w = 0.0
         for pat in pats:
-            if pat.search(norm_oracle):
+            if pat.search(target_text):
                 w += 1.0
         if w > 0.0:
             consumes[ev] = min(2.5, w)
@@ -2212,6 +2235,28 @@ def evaluate_directed_edges(
         if is_free_hoser or is_opp_ward:
             suppress_innate_redirect_nonbo = True
 
+    # Non-aristocrats draw-trigger token commanders (e.g. Locust God, Xyris) shouldn't form
+    # inflated sacrifice_outlet <-> sacrifice_fodder closed loops with random sac-draw artifacts.
+    # Protect subtype-specific death-trigger commanders (e.g. Minn, Wily Illusionist) by checking raw oracle.
+    _target_death_stripped = strip_self_return_death_clauses(target_vec.oracle_text)
+    if target_vec.name:
+        _tw = target_vec.name.lower().split(",")[0].strip()
+        if _tw:
+            _target_death_stripped = re.sub(
+                r"when\s+" + re.escape(target_vec.name.lower()) + r"\s+dies,\s*return\s+(?:it|" + re.escape(target_vec.name.lower()) + r")\s+to\s+its\s+owner'?s\s+hand[^\n.]*\.?",
+                "",
+                _target_death_stripped,
+                flags=re.IGNORECASE,
+            )
+    suppress_sac_loop = (
+        is_commander
+        and "token_created" in target_vec.produces
+        and ("card_draw_self" in target_vec.consumes or "card_draw_opponent" in target_vec.consumes)
+        and "creature_dies" not in target_vec.consumes
+        and "sacrifice_outlet" not in target_vec.produces
+        and not bool(re.search(r"\b(?:dies|dying)\b", _target_death_stripped))
+    )
+
     death_doubled = (
         "death_trigger_double" in cand_vec.produces
         or "death_trigger_double" in target_vec.produces
@@ -2224,6 +2269,8 @@ def evaluate_directed_edges(
 
     # Forward: cand PRODUCES e -> target CONSUMES e
     for ev, prod_w in cand_vec.produces.items():
+        if suppress_sac_loop and ev in {"sacrifice_outlet", "sacrifice_fodder"}:
+            continue
         cons_w = target_vec.consumes.get(ev, 0.0)
         if cons_w <= 0.0:
             continue
@@ -2243,9 +2290,20 @@ def evaluate_directed_edges(
 
     # Backward: target PRODUCES e -> cand CONSUMES e
     for ev, prod_w in target_vec.produces.items():
+        if suppress_sac_loop and ev in {"sacrifice_outlet", "sacrifice_fodder"}:
+            continue
         cons_w = cand_vec.consumes.get(ev, 0.0)
         if cons_w <= 0.0:
             continue
+        # Do not grant creature-token-only payoff edges (Impact Tremors, Skullclamp, Warleader's Call)
+        # to non-creature artifact-token producers (Treasure, Clue, Food, Blood, Rock).
+        if ev == "token_created" and not _CREATURE_TOKEN_PRODUCER_RE.search(target_vec.oracle_text):
+            if (
+                "creature_etb" in cand_vec.consumes
+                or "equipped creature dies" in cand_vec.oracle_text
+                or "creatures you control get +" in cand_vec.oracle_text
+            ):
+                continue
         is_innate = ev in target_vec.innate_produces
         if is_innate:
             if not ev.startswith("tribal:"):

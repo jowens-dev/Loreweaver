@@ -1347,5 +1347,71 @@ def test_esix_saboteur_experience_and_partial_balance():
             d_deck = deck_builder.build_deck(conn=conn, commander_name=draw_cmd, bracket=3, budget="budget", house_rules=["no_combos"])
             _assert_legal_budget_deck(d_deck, set(d_deck["commander"]["color_identity"]), max_price=100.0)
             assert d_deck["coherence"]["event_balance"]["card_draw_self"]["producers"] >= 20
+
+        # Cleanup pass assertions: ETB-damage & Skullclamp consume token_created; Wort conspire consumes
+        # instant_sorcery_cast; Locust God suppresses fake sac loops; Tymna prefers budget evasive bodies.
+        for tok_pay in ("Impact Tremors", "Witty Roastmaster", "Molten Gatekeeper", "Skullclamp"):
+            t_vec = synergy_engine.compile_card_vector(db.get_card_by_name(conn, tok_pay))
+            assert "token_created" in t_vec.consumes, f"{tok_pay} should consume token_created"
+        assert "token_created" not in synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Soul Warden")).consumes
+
+        wort_chk = deck_builder.build_deck(conn=conn, commander_name="Wort, the Raidmother", bracket=3, budget="ultra_budget", house_rules=["no_combos"])
+        assert "instant_sorcery_cast" in synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Wort, the Raidmother")).consumes
+        assert wort_chk["coherence"]["direct_commander_edges_pct"] >= 50.0
+        assert wort_chk["coherence"]["coherence_pct"] >= 80.0
+
+        lg_chk = deck_builder.build_deck(conn=conn, commander_name="The Locust God", bracket=3, budget="budget", house_rules=["no_combos"])
+        lg_names = _all_deck_names(lg_chk)
+        assert {"Impact Tremors", "Witty Roastmaster", "Molten Gatekeeper"}.issubset(lg_names)
+        assert lg_chk["coherence"]["event_balance"]["token_created"]["consumers"] >= 3
+        assert lg_chk["coherence"]["event_balance"]["sacrifice_fodder"]["consumers"] <= 10
+        ca_edges = synergy_engine.evaluate_directed_edges(
+            synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Carnage Altar")),
+            locust_vec,
+            is_commander=True,
+        )
+        assert "sacrifice_outlet" not in {e for e, _ in ca_edges[1]}
+        assert "sacrifice_fodder" not in {e for e, _ in ca_edges[2]}
+
+        # Subtype death-trigger draw-token commander (Minn) must NOT lose sacrifice edges
+        minn_row = db.get_card_by_name(conn, "Minn, Wily Illusionist")
+        if minn_row is not None:
+            minn_edges = synergy_engine.evaluate_directed_edges(
+                synergy_engine.compile_card_vector(db.get_card_by_name(conn, "Ashnod's Altar")),
+                synergy_engine.compile_card_vector(minn_row),
+                is_commander=True,
+            )
+            assert "sacrifice_fodder" in {e for e, _ in minn_edges[2]}
+
+        # Non-creature artifact-token commanders (Prosper) must NOT get creature-only ETB/Skullclamp token_created edges
+        prosper_row = db.get_card_by_name(conn, "Prosper, Tome-Bound")
+        if prosper_row is not None:
+            p_vec = synergy_engine.compile_card_vector(prosper_row)
+            for cr_only in ("Impact Tremors", "Skullclamp"):
+                p_edges = synergy_engine.evaluate_directed_edges(
+                    synergy_engine.compile_card_vector(db.get_card_by_name(conn, cr_only)),
+                    p_vec,
+                    is_commander=True,
+                )
+                assert "token_created" not in {e for e, _ in p_edges[2]}, f"Prosper leaked token_created edge to {cr_only}"
+
+        # Damage-dealing sac finishers (Goblin Bombardment) must NOT be nuked by the pure sac-outlet penalty
+        gb_row = db.get_card_by_name(conn, "Goblin Bombardment")
+        if gb_row is not None:
+            gb_score = deck_builder.score_synergy(gb_row, locust_row, set(), "combat", 3, cmd_vec=locust_vec, archetypes=locust_arch)
+            assert gb_score >= 0.0, f"Goblin Bombardment wrongly penalized: {gb_score}"
+
+        # Recursive non-legendary fodder & Auras must NOT lose death/sacrifice triggers
+        ec_row = db.get_card_by_name(conn, "Endless Cockroaches")
+        if ec_row is not None:
+            assert "sacrifice_outlet" in synergy_engine.compile_card_vector(ec_row).consumes
+        ad_row = db.get_card_by_name(conn, "Angelic Destiny")
+        if ad_row is not None:
+            assert "dies" in synergy_engine.strip_self_return_death_clauses(ad_row["oracle_text"]).lower()
+
+        tymna_chk = deck_builder.build_deck(conn=conn, commander_name="Tymna the Weaver", bracket=3, budget="budget", house_rules=["no_combos"])
+        assert tymna_chk["stats"]["total_price"] <= 85.0
+        tymna_cr = sum(1 for c in _all_deck_cards(tymna_chk) if "creature" in (c.get("type_line") or "").lower())
+        assert tymna_cr >= 24
     finally:
         conn.close()

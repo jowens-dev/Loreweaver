@@ -47,6 +47,7 @@ try:
         is_topdeck_commander,
         score_commander_payoff_alignment,
         is_spell_redirect_search_commander,
+        strip_self_return_death_clauses,
     )
 except ImportError:
     import db
@@ -80,6 +81,7 @@ except ImportError:
         is_topdeck_commander,
         score_commander_payoff_alignment,
         is_spell_redirect_search_commander,
+        strip_self_return_death_clauses,
     )
 
 # --- COLOR & ALIAS DICTIONARIES ---
@@ -2239,11 +2241,14 @@ def detect_commander_archetypes(
 
     # Death / sacrifice / death-trigger doubling (Teysa "dying", Korvold "sacrifice a permanent", Tergrid)
     # Exclude self-return-on-death Gods (e.g. The Locust God, The Scarab God) so they don't build aristocrats shells
-    cmd_o_death_check = re.sub(
-        r"when\s+[^\n.]{1,40}\s+dies,\s*return\s+(?:it|~|this\s+creature|[^\n.]{1,25})\s+to\s+its\s+owner'?s\s+hand[^\n.]*\.?",
-        "",
-        cmd_o,
-    )
+    cmd_o_death_check = strip_self_return_death_clauses(cmd_o)
+    _cmd_full_name = str(commander.get("name") or "").lower().strip()
+    if _cmd_full_name:
+        cmd_o_death_check = re.sub(
+            r"when\s+" + re.escape(_cmd_full_name) + r"\s+dies,\s*return\s+(?:it|" + re.escape(_cmd_full_name) + r")\s+to\s+its\s+owner'?s\s+hand[^\n.]*\.?",
+            "",
+            cmd_o_death_check,
+        )
     only_self_return_death = (
         cmd_o_death_check != cmd_o
         and not bool(re.search(r"\b(?:dies|dying)\b", cmd_o_death_check))
@@ -2754,9 +2759,27 @@ def score_synergy(
             score += 40.0
             matched_archetype = True
     if "card_draw_engine" in arch_set and "token_payoff" in arch_set:
-        if "card_draw_self" in cand_vec.produces or bool(re.search(r"(?:each\s+player\s+discards|shuffles?\s+their\s+hand)[^\n.]{0,50}draws?", oracle)):
-            score += 28.0
-            matched_archetype = True
+        is_pure_sac_outlet = (
+            "death_triggers" not in arch_set
+            and "sacrifice_outlet" in cand_vec.produces
+            and "token_created" not in cand_vec.consumes
+            and "creature_etb" not in cand_vec.consumes
+            and not bool(re.search(r"deals?\s+\d+\s+damage\s+to\s+(?:any\s+target|each\s+opponent|target\s+creature\s+or\s+player)", oracle))
+        )
+        if is_pure_sac_outlet:
+            score -= 35.0
+        else:
+            if "card_draw_self" in cand_vec.produces or bool(re.search(r"(?:each\s+player\s+discards|shuffles?\s+their\s+hand)[^\n.]{0,50}draws?", oracle)):
+                score += 28.0
+                matched_archetype = True
+            if "token_created" in cand_vec.consumes or bool(
+                re.search(
+                    r"whenever\s+(?:a|another)\s+creature\s+you\s+control\s+enters(?![^\n.]{0,25}if\s+(?:you\s+cast|it\s+wasn'?t\s+a\s+token))[^\n.]{0,40}deals?\s+\d+\s+damage\s+to\s+each\s+opponent",
+                    oracle,
+                )
+            ):
+                score += 32.0
+                matched_archetype = True
     if "copy_clone_effects" in arch_set and (
         "copy_clone_producer" in cand_vec.tags or "payoff_on_copy_clone" in cand_vec.tags
     ):
@@ -4417,6 +4440,14 @@ def build_deck(
     # Track which cards were placed by the Step 4.8 archetype floor so budget reconciliation protects them first
     floor_card_names: set[str] = set()
 
+    def _is_spell_copy_commander_text(text_lc: str) -> bool:
+        return bool(
+            re.search(
+                r"(?:copy\s+(?:target\s+|that\s+)?(?:instant|sorcery)|each\s+(?:[a-z]+\s+){0,3}(?:instant|sorcery)[^\n.]*\bconspire\b)",
+                text_lc,
+            )
+        )
+
     def _run_archetype_floor() -> None:
         if cfg["cedh_meta"] or not ordered_archetypes:
             return
@@ -4477,10 +4508,7 @@ def build_deck(
             arch_staples = list(ARCHETYPE_PAYOFF_STAPLES.get(arch, []))
             if arch == "experience_counters" and is_tap_ping_death_commander(primary_cmd_vec):
                 arch_staples.extend(TAP_PING_DEATH_STAPLES)
-            if arch == "copy_clone_effects" and re.search(
-                r"(?:copy\s+(?:target\s+|that\s+)?(?:instant|sorcery)|each\s+(?:[a-z]+\s+){0,3}(?:instant|sorcery)[^\n.]*\bconspire\b)",
-                primary_cmd_text_lc,
-            ):
+            if arch == "copy_clone_effects" and _is_spell_copy_commander_text(primary_cmd_text_lc):
                 arch_staples.extend(SPELL_COPY_TOKEN_STAPLES)
             arch_target = (
                 ARCHETYPE_FLOOR_MIN_UB.get(arch, ARCHETYPE_FLOOR_MIN.get(arch, 3))
@@ -4839,14 +4867,10 @@ def build_deck(
 
     # Archetype creature / enabler density quotas (before generic synergy fill; respects budget caps)
     if not cfg["cedh_meta"] and detected_archetypes:
-        is_spell_copy_cmd = bool(
-            re.search(
-                r"(?:copy\s+(?:target\s+|that\s+)?(?:instant|sorcery)|each\s+(?:[a-z]+\s+){0,3}(?:instant|sorcery)[^\n.]*\bconspire\b)",
-                primary_cmd_text_lc,
-            )
-        )
+        is_spell_copy_cmd = _is_spell_copy_commander_text(primary_cmd_text_lc)
 
-        # Track 2: Saboteur body density (combat_damage_to_player commanders need >= 24 creatures so equipment has bodies)
+        # Track 2: Saboteur body density (combat_damage_to_player commanders need >= 24 creatures so equipment has bodies).
+        # Prefer budget-efficient evasive bodies (<=3 CMC, <=$2.50) first so saboteurs connect without inflating deck cost.
         if (
             "combat_damage_to_player" in detected_archetypes
             and not (detected_archetypes & {"evasive_ninjutsu", "aura_voltron", "equipment_voltron", "exile_cascade"})
@@ -4855,14 +4879,49 @@ def build_deck(
             def _is_creature(card_obj: dict[str, Any]) -> bool:
                 return "creature" in (card_obj.get("type_line") or "").lower()
 
+            _EVASIVE_KW_SET = {"flying", "shadow", "skulk", "menace", "horsemanship", "fear", "intimidate"}
+
+            def _is_evasive_body(card_obj: dict[str, Any]) -> bool:
+                kws = {str(k).lower() for k in (card_obj.get("keywords") or [])}
+                if "defender" in kws:
+                    return False
+                if kws & _EVASIVE_KW_SET:
+                    return True
+                o_clean = re.sub(r"\([^)]*\)", "", (card_obj.get("oracle_text") or "").lower())
+                if re.search(r"\bdefender\b", o_clean):
+                    return False
+                return bool(re.search(r"\bcan'?t\s+be\s+blocked\b", o_clean))
+
             cr_count = sum(1 for c in deck_cards.values() if _is_creature(c))
-            # Prefer low-CMC (<=3) bodies first, then any creature to reach the curve-out floor
-            for max_cmc in (3.0, 99.0):
+            tiers = (
+                (
+                    (3.0, True, 2.50),
+                    (3.0, False, 2.50),
+                    (3.0, True, 1_000_000.0),
+                    (3.0, False, 1_000_000.0),
+                    (99.0, False, 1_000_000.0),
+                )
+                if budget in ("ultra_budget", "budget")
+                else ((3.0, True, 1_000_000.0), (3.0, False, 1_000_000.0), (99.0, False, 1_000_000.0))
+            )
+            for max_cmc, require_evasive, max_unit_price in tiers:
                 for score, card, roles in scored_candidates:
                     if cr_count >= 24 or current_nonlands >= target_nonlands:
                         break
+                    if not _is_creature(card):
+                        continue
                     cmc_val = 9.0 if card.get("cmc") is None else float(card["cmc"])
-                    if _is_creature(card) and cmc_val <= max_cmc and add_card(card, "synergy"):
+                    if cmc_val > max_cmc:
+                        continue
+                    if require_evasive and not _is_evasive_body(card):
+                        continue
+                    raw_p = card.get("price")
+                    if raw_p is None:
+                        raw_p = pool_prices.get(card["name"])
+                    unit_price = float(raw_p) if raw_p is not None else 999.0
+                    if unit_price > max_unit_price:
+                        continue
+                    if add_card(card, "synergy"):
                         cr_count += 1
                         current_nonlands += 1
 
