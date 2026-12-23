@@ -369,16 +369,15 @@ def fetch_and_cache_scryfall_batch(
             with urllib.request.urlopen(req, timeout=10) as res:
                 data = json.loads(res.read().decode("utf-8"))
                 for card in data.get("data", []):
+                    if not isinstance(card, dict):
+                        continue
                     cname = card.get("name")
-                    prices = card.get("prices", {})
-                    p_usd = prices.get("usd") or prices.get("usd_foil")
-                    price_val = float(p_usd) if p_usd else None
+                    if not isinstance(cname, str) or not cname.strip():
+                        continue
+                    # Single-printing endpoint: never allow EUR-only fallback to clobber cached paper USD prices
+                    price_val = _extract_paper_usd_price(card, allow_eur_fallback=False)
 
-                    # Fallback to EUR * 1.1 if USD missing
-                    if price_val is None and prices.get("eur"):
-                        price_val = round(float(prices.get("eur")) * 1.1, 2)
-
-                    if price_val is not None and price_val > 0.0:
+                    if price_val is not None and 0.0 < price_val < DEFAULT_SENTINEL_PRICE:
                         results[cname] = price_val
                         if conn is not None:
                             try:
@@ -402,19 +401,33 @@ def fetch_and_cache_scryfall_batch(
     return results
 
 
+def _safe_lower_str(value: Any) -> str:
+    return value.lower() if isinstance(value, str) else ""
+
+
 def _is_tournament_paper_printing(card: dict[str, Any]) -> bool:
-    """Reject tokens, memorabilia, art series, oversized, silver/gold-border, acorn, and playtest printings."""
-    layout = (card.get("layout") or "").lower()
-    set_type = (card.get("set_type") or "").lower()
+    """Reject digital-only, non-paper, tokens, memorabilia, art series, oversized, silver/gold-border, acorn, and playtest printings."""
+    if not isinstance(card, dict):
+        return False
+    if card.get("digital"):
+        return False
+    games = card.get("games")
+    if not isinstance(games, list) or "paper" not in {str(g).lower() for g in games}:
+        return False
+    layout = _safe_lower_str(card.get("layout"))
+    set_type = _safe_lower_str(card.get("set_type"))
     if layout in {"token", "double_faced_token", "art_series", "emblem", "vanguard", "planar", "scheme"}:
         return False
-    if set_type in {"token", "memorabilia", "funny"}:
+    if set_type in {"token", "memorabilia", "funny", "alchemy"}:
+        return False
+    type_line = _safe_lower_str(card.get("type_line"))
+    if "token" in type_line and layout not in {"transform", "modal_dfc", "split", "adventure"}:
         return False
     if card.get("oversized"):
         return False
-    if (card.get("border_color") or "").lower() in {"silver", "gold"}:
+    if _safe_lower_str(card.get("border_color")) in {"silver", "gold"}:
         return False
-    if (card.get("security_stamp") or "").lower() == "acorn":
+    if _safe_lower_str(card.get("security_stamp")) == "acorn":
         return False
     promo_types = card.get("promo_types") or []
     if isinstance(promo_types, list) and "playtest" in {str(p).lower() for p in promo_types}:
@@ -422,39 +435,79 @@ def _is_tournament_paper_printing(card: dict[str, Any]) -> bool:
     return True
 
 
-def _extract_paper_usd_price(card: dict[str, Any]) -> float | None:
-    """Extract lowest valid paper USD price (usd -> usd_foil -> eur*1.1) from a Scryfall card object."""
+def _has_any_valid_paper_usd(card: dict[str, Any]) -> bool:
+    """Return True if a tournament paper printing carries ANY finite positive USD price (even >= $999)."""
     if not _is_tournament_paper_printing(card):
-        return None
-    games = card.get("games")
-    if isinstance(games, list) and "paper" not in games:
-        return None
-    prices = card.get("prices") or {}
-    candidates: list[float] = []
-    for key in ("usd", "usd_foil"):
+        return False
+    prices = card.get("prices")
+    if not isinstance(prices, dict):
+        return False
+    for key in ("usd", "usd_foil", "usd_etched"):
         raw = prices.get(key)
-        if raw:
-            try:
-                val = float(raw)
-                if 0.0 < val < DEFAULT_SENTINEL_PRICE:
-                    candidates.append(val)
-            except (TypeError, ValueError):
-                pass
-    if candidates:
-        return round(min(candidates), 2)
-    raw_eur = prices.get("eur")
-    if raw_eur:
+        if raw is None or raw == "" or isinstance(raw, bool):
+            continue
         try:
-            val = round(float(raw_eur) * 1.1, 2)
-            if 0.0 < val < DEFAULT_SENTINEL_PRICE:
-                return val
+            val = float(raw)
+            if math.isfinite(val) and val > 0.0:
+                return True
         except (TypeError, ValueError):
             pass
+    return False
+
+
+def _extract_paper_usd_price(card: dict[str, Any], allow_eur_fallback: bool = False) -> float | None:
+    """Extract lowest valid paper USD price (usd -> usd_foil -> usd_etched; never tix/zero/null/bool/NaN/inf).
+
+    Rounds BEFORE checking 0.0 < val < DEFAULT_SENTINEL_PRICE so sub-cent strings like '0.004'
+    never round down to 0.0 and '998.999' never rounds up to sentinel 999.0.
+    EUR fallback (eur * 1.1) is disabled by default so obscure/recalled European or
+    magazine printings (e.g. Summer Magic 'sum' eur=0.02, Salvat 'ps11'/'psal') never
+    undercut real US paper USD prices. Callers should only consult EUR fallback when
+    a card has zero valid paper USD printings (including >= $999) across its print history.
+    """
+    if not _is_tournament_paper_printing(card):
+        return None
+    prices = card.get("prices")
+    if not isinstance(prices, dict):
+        return None
+    candidates: list[float] = []
+    for key in ("usd", "usd_foil", "usd_etched"):
+        raw = prices.get(key)
+        if raw is None or raw == "" or isinstance(raw, bool):
+            continue
+        try:
+            raw_val = float(raw)
+            if not math.isfinite(raw_val) or raw_val <= 0.0:
+                continue
+            val = round(raw_val, 2)
+            if 0.0 < val < DEFAULT_SENTINEL_PRICE:
+                candidates.append(val)
+        except (TypeError, ValueError):
+            pass
+    if candidates:
+        return min(candidates)
+    if allow_eur_fallback:
+        # Never fall back to EUR on a printing that actually has a high (>= $999) real paper USD price
+        if _has_any_valid_paper_usd(card):
+            return None
+        raw_eur = prices.get("eur")
+        if raw_eur is not None and raw_eur != "" and not isinstance(raw_eur, bool):
+            try:
+                raw_val = float(raw_eur)
+                if math.isfinite(raw_val) and raw_val > 0.0:
+                    val = round(raw_val * 1.1, 2)
+                    if 0.0 < val < DEFAULT_SENTINEL_PRICE:
+                        return val
+            except (TypeError, ValueError):
+                pass
     return None
 
 
 def fetch_cheapest_scryfall_price(card_name: str, timeout: int = 10) -> float | None:
-    """Query Scryfall prints search for the cheapest legal paper USD printing of a card."""
+    """Query Scryfall prints search for the cheapest legal paper USD printing of a card.
+
+    Real paper USD prices (including >= $999 printings) always suppress EUR-only fallback.
+    """
     if not card_name or not card_name.strip():
         return None
     q = urllib.parse.quote(f'!"{card_name.strip()}" game:paper')
@@ -469,12 +522,22 @@ def fetch_cheapest_scryfall_price(card_name: str, timeout: int = 10) -> float | 
     try:
         with urllib.request.urlopen(req, timeout=timeout) as res:
             data = json.loads(res.read().decode("utf-8"))
-            cheapest: float | None = None
+            cheapest_usd: float | None = None
+            cheapest_eur: float | None = None
+            saw_any_usd = False
             for printing in data.get("data", []):
-                p_val = _extract_paper_usd_price(printing)
-                if p_val is not None and (cheapest is None or p_val < cheapest):
-                    cheapest = p_val
-            return cheapest
+                if _has_any_valid_paper_usd(printing):
+                    saw_any_usd = True
+                p_usd = _extract_paper_usd_price(printing, allow_eur_fallback=False)
+                if p_usd is not None and (cheapest_usd is None or p_usd < cheapest_usd):
+                    cheapest_usd = p_usd
+                elif not saw_any_usd and p_usd is None:
+                    p_eur = _extract_paper_usd_price(printing, allow_eur_fallback=True)
+                    if p_eur is not None and (cheapest_eur is None or p_eur < cheapest_eur):
+                        cheapest_eur = p_eur
+            if saw_any_usd:
+                return cheapest_usd
+            return cheapest_eur
     except Exception:
         return None
 
@@ -496,22 +559,21 @@ def refresh_cheapest_prices_from_bulk(
     except Exception:
         pass
 
-    def process_file(data_path: Path) -> dict[str, float]:
-        min_prices: dict[str, float] = {}
+    def process_file(data_path: Path) -> tuple[dict[str, float], dict[str, float]]:
+        min_usd_prices: dict[str, float] = {}
+        min_eur_fallback: dict[str, float] = {}
+        saw_any_usd_names: set[str] = set()
 
         def handle_card(card: dict[str, Any]) -> None:
             if not isinstance(card, dict):
                 return
-            p_val = _extract_paper_usd_price(card)
-            if p_val is None:
+            if not _is_tournament_paper_printing(card):
                 return
-            raw_name = (card.get("name") or "").strip().lower()
+            raw_name_val = card.get("name")
+            if not isinstance(raw_name_val, str):
+                return
+            raw_name = raw_name_val.strip().lower()
             if not raw_name:
-                return
-            # Skip non-tournament collectibles/tokens that share names with real cards
-            layout = (card.get("layout") or "").lower()
-            set_type = (card.get("set_type") or "").lower()
-            if layout in {"token", "double_faced_token", "art_series", "emblem", "vanguard", "planar", "scheme"} or set_type in {"token", "memorabilia"}:
                 return
 
             target_key: str | None = None
@@ -529,32 +591,53 @@ def refresh_cheapest_prices_from_bulk(
             if target_key is None:
                 return
 
-            prev = min_prices.get(target_key)
-            if prev is None or p_val < prev:
-                min_prices[target_key] = p_val
+            if _has_any_valid_paper_usd(card):
+                saw_any_usd_names.add(target_key)
+                p_usd = _extract_paper_usd_price(card, allow_eur_fallback=False)
+                if p_usd is not None:
+                    prev = min_usd_prices.get(target_key)
+                    if prev is None or p_usd < prev:
+                        min_usd_prices[target_key] = p_usd
+            elif target_key not in saw_any_usd_names:
+                p_eur = _extract_paper_usd_price(card, allow_eur_fallback=True)
+                if p_eur is not None:
+                    prev_e = min_eur_fallback.get(target_key)
+                    if prev_e is None or p_eur < prev_e:
+                        min_eur_fallback[target_key] = p_eur
 
         suffix = data_path.name.lower()
         if suffix.endswith(".jsonl.gz") or suffix.endswith(".gz"):
             with gzip.open(data_path, "rt", encoding="utf-8") as fh:
                 for line in fh:
                     line = line.strip()
-                    if line:
+                    if not line:
+                        continue
+                    try:
                         handle_card(json.loads(line))
+                    except json.JSONDecodeError:
+                        continue
         elif suffix.endswith(".jsonl"):
             with data_path.open("r", encoding="utf-8") as fh:
                 for line in fh:
                     line = line.strip()
-                    if line:
+                    if not line:
+                        continue
+                    try:
                         handle_card(json.loads(line))
+                    except json.JSONDecodeError:
+                        continue
         else:
             with data_path.open("r", encoding="utf-8") as fh:
                 cards = json.load(fh)
-            for card in cards:
-                handle_card(card)
-        return min_prices
+            if isinstance(cards, list):
+                for card in cards:
+                    handle_card(card)
+        # Drop EUR fallback for any card that has ANY valid paper USD printing (even >= $999)
+        filtered_eur = {k: v for k, v in min_eur_fallback.items() if k not in saw_any_usd_names}
+        return (min_usd_prices, filtered_eur)
 
     if bulk_json_path is not None:
-        min_prices = process_file(Path(bulk_json_path))
+        min_usd_prices, min_eur_fallback = process_file(Path(bulk_json_path))
     else:
         meta_req = urllib.request.Request(
             "https://api.scryfall.com/bulk-data/default-cards",
@@ -568,8 +651,9 @@ def refresh_cheapest_prices_from_bulk(
         download_uri = meta.get("jsonl_download_uri") or meta.get("download_uri")
         if not download_uri:
             raise ValueError(f"Scryfall bulk metadata missing download URI: keys={sorted(meta.keys())}")
-        tmp_filename = "default-cards.jsonl.gz" if download_uri.endswith(".jsonl.gz") else (
-            "default-cards.jsonl" if download_uri.endswith(".jsonl") else "default-cards.json"
+        uri_path = urllib.parse.urlparse(download_uri).path.lower()
+        tmp_filename = "default-cards.jsonl.gz" if uri_path.endswith(".jsonl.gz") else (
+            "default-cards.jsonl" if uri_path.endswith(".jsonl") else "default-cards.json"
         )
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -584,9 +668,23 @@ def refresh_cheapest_prices_from_bulk(
                     if not chunk:
                         break
                     out_fh.write(chunk)
-            min_prices = process_file(tmp_path)
+            min_usd_prices, min_eur_fallback = process_file(tmp_path)
 
-    rows = [(nl, round(float(p), 2), "scryfall_cheapest") for nl, p in min_prices.items() if 0.0 < p < DEFAULT_SENTINEL_PRICE]
+    existing_sources = {
+        r[0]: r[1] for r in cursor.execute("SELECT name_lower, source FROM card_prices").fetchall()
+    }
+    rows: list[tuple[str, float, str]] = [
+        (nl, round(float(p), 2), "scryfall_cheapest")
+        for nl, p in min_usd_prices.items()
+        if 0.0 < p < DEFAULT_SENTINEL_PRICE
+    ]
+    for nl, p in min_eur_fallback.items():
+        if not (0.0 < p < DEFAULT_SENTINEL_PRICE):
+            continue
+        # Never overwrite curated reserved_estimate rows with EUR-only fallback
+        if existing_sources.get(nl) == "reserved_estimate":
+            continue
+        rows.append((nl, round(float(p), 2), "scryfall_eur_fallback"))
     if rows:
         cursor.executemany(
             "INSERT OR REPLACE INTO card_prices (name_lower, price_usd, source, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)",

@@ -164,7 +164,11 @@ class TestStrategyPromptDeckArchitect:
         )
 
         assert result["total_cards"] == 100
-        planeswalkers = [c for c in result["categories"]["synergy"] + result["categories"]["draw"] + result["categories"]["removal"] if "Planeswalker" in c.get("type_line", "")]
+        planeswalkers = [
+            c for cat_cards in result["categories"].values()
+            for c in cat_cards
+            if "Planeswalker" in c.get("type_line", "")
+        ]
         assert len(planeswalkers) >= 12
 
         blueprint = result["win_con_execution"]
