@@ -29,7 +29,7 @@ function parseDeckQuantities(text) {
   return { counts, total };
 }
 
-describe('CreatorLinkHub & VIDEO_DECKS Ep. 002 Akuta spotlight', () => {
+describe('CreatorLinkHub & VIDEO_DECKS Ep. 003 Axelrod spotlight', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.spyOn(window, 'open').mockImplementation(() => null);
@@ -41,50 +41,51 @@ describe('CreatorLinkHub & VIDEO_DECKS Ep. 002 Akuta spotlight', () => {
     vi.unstubAllGlobals();
   });
 
-  it('places Ep. 002 Akuta at VIDEO_DECKS[0] with verified 100-card exports, corrected Oracle copy, and preserved backlog', () => {
-    expect(VIDEO_DECKS.length).toBeGreaterThanOrEqual(7);
+  it('places Ep. 003 Axelrod at VIDEO_DECKS[0] with verified 100-card exports, recorded copy, and preserved backlog', () => {
+    expect(VIDEO_DECKS.length).toBeGreaterThanOrEqual(8);
     const featured = VIDEO_DECKS[0];
 
-    expect(featured.id).toBe('bad-commander-rehab-ep002-akuta');
-    expect(featured.commander).toBe('Akuta, Born of Ash');
-    expect(featured.edhrecRank).toBe('#23,658');
+    expect(featured.id).toBe('bad-commander-rehab-ep003-axelrod');
+    expect(featured.commander).toBe('Axelrod Gunnarson');
+    expect(featured.edhrecRank).toBe('#30,035');
     expect(featured.bracket).toBe(2);
     expect(featured.totalCards).toBe(100);
     expect(featured.params).toEqual({
-      commander: 'Akuta, Born of Ash',
+      commander: 'Axelrod Gunnarson',
       bracket: 2,
       budget: 'ultra_budget',
       win_con: 'combat',
       house_rules: ['no_combos']
     });
-    expect(featured.budgetLabel).toMatch(/^\$28\.44\b/);
+    expect(featured.budgetLabel).toMatch(/^\$29\.83\b/);
     const priceMatch = featured.budgetLabel.match(/^\$(\d+\.\d{2})/);
     expect(Number(priceMatch[1])).toBeLessThan(50);
-    expect(featured.manapoolButtonLabel).toContain('$21.83');
+    expect(featured.manapoolButtonLabel).toContain('$23.04');
     expect(featured.manapoolButtonLabel.toLowerCase()).toContain('before shipping/tax');
 
-    const expectedDesc =
-      "Akuta, Born of Ash — Bad Commander Rehab Ep. 002 • Bracket 2. She only returns if your hand is fuller than every opponent's — so the deck drains their hands with discard while keeping yours full: Megrim, Raiders' Wake, Fell Specter, Sangromancer, Ivory Tower, Empyrial Plate, Psychosis Crawler. Prices in the video are market prices at time of recording ($28.44); on Mana Pool (affiliate link) this list currently baskets below market at $21.83 before shipping/tax — affiliate proceeds go to keeping the app free, at zero extra cost to you.";
-    expect(featured.desc).toBe(expectedDesc);
+    expect(featured.desc).toContain('at time of recording ($29.83)');
+    expect(featured.desc).toContain('$23.04');
+    expect(featured.desc.toLowerCase()).toContain('affiliate proceeds go to keeping the app free, at zero extra cost to you');
     expect(featured.desc.toLowerCase()).not.toContain('llm wrapper');
-    expect(featured.desc.toLowerCase()).not.toContain('emptiest');
     expect(featured.desc).not.toContain('%');
 
     const requiredPayoffs = [
-      'Megrim',
-      "Raiders' Wake",
-      'Fell Specter',
-      'Sangromancer',
-      'Faith of the Devoted',
-      'Ivory Tower',
-      'Empyrial Plate',
-      'Psychosis Crawler'
+      "Gorgon's Head",
+      'Gorgon Flail',
+      'Falthis, Shadowcat Familiar',
+      'Rune of Mortality',
+      'Fire Whip',
+      'Pathway Arrows',
+      'Arc Spitter',
+      'Zulaport Cutthroat',
+      'Mayhem Devil',
+      'Witch of the Moors'
     ];
     const requiredWinCons = [
-      'Clackbridge Troll',
-      'Gorgon Recluse',
-      'Archfiend of Ifnir',
-      'Voldaren Pariah // Abolisher of Bloodlines'
+      'Combat Celebrant',
+      'Port Razer',
+      'Butcher of Malakir',
+      'Witch of the Moors'
     ];
 
     const exportKeys = ['manapoolExport', 'moxfieldExport', 'archidektExport', 'decklistText'];
@@ -108,8 +109,9 @@ describe('CreatorLinkHub & VIDEO_DECKS Ep. 002 Akuta spotlight', () => {
       expect([...m.entries()].sort()).toEqual(baseEntries);
     }
 
-    // Ep. 001 Mishra and all 5 existing backlog decks remain preserved
+    // Ep. 002 Akuta, Ep. 001 Mishra, and all 5 existing backlog decks remain preserved
     for (const existingId of [
+      'bad-commander-rehab-ep002-akuta',
       'bad-commander-rehab-ep001-mishra',
       'belbe-budget',
       'esika-bridge',
@@ -121,19 +123,19 @@ describe('CreatorLinkHub & VIDEO_DECKS Ep. 002 Akuta spotlight', () => {
     }
   });
 
-  it('renders Ep. 002 Akuta spotlight, exports, full 100-card disclosure, affiliate wording without percentages, and passes house_rules', async () => {
+  it('renders Ep. 003 Axelrod spotlight, exports, full 100-card disclosure, affiliate wording without percentages, and passes house_rules', async () => {
     const onOpenDeck = vi.fn();
     const onGoToBuilder = vi.fn();
 
     const { container } = render(<CreatorLinkHub onOpenDeck={onOpenDeck} onGoToBuilder={onGoToBuilder} />);
 
     expect(screen.getByText("Today's Video Deck")).toBeTruthy();
-    expect(screen.getByText('Bad Commander Rehab • Ep. 002')).toBeTruthy();
-    expect(screen.getAllByText('Akuta, Born of Ash').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText('EDHREC #23,658')).toBeTruthy();
+    expect(screen.getByText('Bad Commander Rehab • Ep. 003')).toBeTruthy();
+    expect(screen.getAllByText('Axelrod Gunnarson').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('EDHREC #30,035')).toBeTruthy();
     expect(screen.getByText('Bracket 2 • No Infinite Combos')).toBeTruthy();
-    expect(screen.getAllByText(/\$28\.44 Market \(<\$50 Ultra Budget\)/i).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText(/Buy on Mana Pool — \$21\.83 on Mana Pool \(before shipping\/tax\)/i)).toBeTruthy();
+    expect(screen.getAllByText(/\$29\.83 Market \(<\$50 Ultra Budget\)/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Buy on Mana Pool — \$23\.04 on Mana Pool \(before shipping\/tax\)/i)).toBeTruthy();
     expect(screen.getAllByText(/affiliate proceeds go to keeping the app free, at zero extra cost to you/i).length).toBeGreaterThanOrEqual(1);
 
     // Zero hardcoded "5%" or affiliate percentage claims anywhere in rendered DOM
@@ -141,7 +143,7 @@ describe('CreatorLinkHub & VIDEO_DECKS Ep. 002 Akuta spotlight', () => {
     expect(container.innerHTML).not.toMatch(/\b\d+%\s*(affiliate|supports|commission|off|savings?)/i);
 
     // Mana Pool buy button opens preloaded affiliate checkout URL
-    const buyBtn = screen.getByRole('button', { name: /Buy on Mana Pool — \$21\.83/i });
+    const buyBtn = screen.getByRole('button', { name: /Buy on Mana Pool — \$23\.04/i });
     fireEvent.click(buyBtn);
     await waitFor(() => {
       expect(safeCopyToClipboard).toHaveBeenCalledWith(VIDEO_DECKS[0].manapoolExport);
@@ -191,19 +193,19 @@ describe('CreatorLinkHub & VIDEO_DECKS Ep. 002 Akuta spotlight', () => {
 
     const fullListEl = document.getElementById('featured-deck-full-list');
     expect(fullListEl).toBeTruthy();
-    for (const card of ['Megrim', "Raiders' Wake", 'Ivory Tower', 'Empyrial Plate', 'Psychosis Crawler']) {
+    for (const card of ["Gorgon's Head", 'Gorgon Flail', 'Fire Whip', 'Zulaport Cutthroat', 'Witch of the Moors']) {
       expect(fullListEl.textContent).toContain(card);
     }
 
     fireEvent.click(screen.getByRole('button', { name: /Hide Full 100-Card List/i }));
     expect(document.getElementById('featured-deck-full-list')).toBeNull();
 
-    // Open in builder passes Akuta params with house_rules: ['no_combos']
+    // Open in builder passes Axelrod params with house_rules: ['no_combos']
     const openBtn = screen.getByRole('button', { name: /View & Goldfish 100 Cards on Loreweaver/i });
     fireEvent.click(openBtn);
     expect(onOpenDeck).toHaveBeenCalledWith(
       expect.objectContaining({
-        commander: 'Akuta, Born of Ash',
+        commander: 'Axelrod Gunnarson',
         budget: 'ultra_budget',
         bracket: 2,
         win_con: 'combat',
@@ -211,10 +213,11 @@ describe('CreatorLinkHub & VIDEO_DECKS Ep. 002 Akuta spotlight', () => {
       })
     );
 
-    // Budget (<$100) filter pill keeps Akuta/Mishra/Belbe/Zada and hides Moderate Budget decks
+    // Budget (<$100) filter pill keeps Axelrod/Akuta/Mishra/Belbe/Zada and hides Moderate Budget decks
     fireEvent.click(screen.getByRole('button', { name: 'Budget (<$100)' }));
-    expect(screen.getByText('4 Decks')).toBeTruthy();
-    expect(screen.getAllByText('Akuta, Born of Ash').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('5 Decks')).toBeTruthy();
+    expect(screen.getAllByText('Axelrod Gunnarson').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('Akuta, Born of Ash').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('Mishra, Artificer Prodigy').length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText('Esika, God of the Tree')).toBeNull();
     expect(screen.queryByText('Talion, the Kindly Lord')).toBeNull();

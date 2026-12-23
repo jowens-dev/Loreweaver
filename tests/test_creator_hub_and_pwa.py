@@ -105,13 +105,14 @@ def test_video_decks_data_integrity():
     end = content.rindex("]") + 1
     decks = json.loads(content[start:end])
 
-    assert len(decks) >= 7, f"Expected at least 7 video decks, got {len(decks)}"
-    assert decks[0].get("id") == "bad-commander-rehab-ep002-akuta", (
-        f"Expected Ep. 002 Akuta featured first, got {decks[0].get('id')}"
+    assert len(decks) >= 8, f"Expected at least 8 video decks, got {len(decks)}"
+    assert decks[0].get("id") == "bad-commander-rehab-ep003-axelrod", (
+        f"Expected Ep. 003 Axelrod featured first, got {decks[0].get('id')}"
     )
     ids = [d.get("id") for d in decks]
     assert len(ids) == len(set(ids)), f"Duplicate video deck ids found: {ids}"
     required_ids = {
+        "bad-commander-rehab-ep003-axelrod",
         "bad-commander-rehab-ep002-akuta",
         "bad-commander-rehab-ep001-mishra",
         "belbe-budget",
