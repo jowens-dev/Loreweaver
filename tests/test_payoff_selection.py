@@ -954,7 +954,7 @@ def test_topdeck_saboteur_and_archetype_coverage():
     """Verify topdeck_library_manip and combat_damage_to_player (saboteur) ontology events,
     strict near-miss exclusions, thin ultra_budget floor sizing, and archetype floor expansion.
     """
-    assert len(synergy_engine.ONTOLOGY_EVENTS) == 50
+    assert len(synergy_engine.ONTOLOGY_EVENTS) == 51
     assert "topdeck_library_manip" in synergy_engine.ONTOLOGY_EVENTS
     assert "combat_damage_to_player" in synergy_engine.ONTOLOGY_EVENTS
 
@@ -1413,5 +1413,141 @@ def test_esix_saboteur_experience_and_partial_balance():
         assert tymna_chk["stats"]["total_price"] <= 85.0
         tymna_cr = sum(1 for c in _all_deck_cards(tymna_chk) if "creature" in (c.get("type_line") or "").lower())
         assert tymna_cr >= 24
+    finally:
+        conn.close()
+
+
+def test_legendary_historic_and_dec14_brackets():
+    """Verify Part 1 (legendary_historic_matters event & >=25 legendary density floor)
+    and Part 2 (Dec 14, 2026 Commander Brackets Beta: 59 GCs, 12 PFM, no tutor-count gate,
+    MLD barred B1-B4, B1-B3 extra-turn <=1, Griselbrand & Sylvan Primordial legal as GCs).
+    """
+    import json
+
+    assert "legendary_historic_matters" in synergy_engine.ONTOLOGY_EVENTS
+    assert len(deck_builder.GAME_CHANGERS_59) == 59
+    assert len(deck_builder.PERMANENT_FAST_MANA_12) == 12
+    assert "sol ring" not in deck_builder.PERMANENT_FAST_MANA_12
+    assert "invoke prejudice" not in deck_builder.GAME_CHANGERS_59
+    for added in (
+        "griselbrand", "sylvan primordial", "entomb", "demonic consultation",
+        "tainted pact", "displacer kitten", "mana drain", "mox opal",
+        "mox amber", "gemstone caverns",
+        "fierce guardianship", "force of will", "glacial chasm",
+        "grand arbiter augustin iv", "narset, parter of veils", "notion thief",
+        "orcish bowmasters", "tergrid, god of fright", "the tabernacle at pendrell vale",
+    ):
+        assert added in deck_builder.GAME_CHANGERS_59, f"Missing Dec 14 GC: {added}"
+    for removed in (
+        "biorhythm", "coalition victory", "consecrated sphinx", "panoptic mirror",
+        "elesh norn, grand cenobite", "fall of the thran", "knowledge pool",
+        "stasis", "static orb", "torpor orb", "winter orb", "winter moon",
+    ):
+        assert removed not in deck_builder.GAME_CHANGERS_59, f"Removed/non-GC still listed: {removed}"
+
+    # Python <-> JS exact parity for GAME_CHANGERS (59), PERMANENT_FAST_MANA (12), and LAND_DENIAL_NAMES
+    import re as _re
+    cfp_js = (REPO_ROOT / "web" / "src" / "utils" / "cfpRules.js").read_text(encoding="utf-8")
+    def _js_set(const_name: str) -> set[str]:
+        m = _re.search(rf"const {const_name}\s*=\s*new Set\(\[(.*?)\]\);", cfp_js, _re.S)
+        if not m:
+            m = _re.search(rf"export const {const_name}\s*=\s*new Set\(\[(.*?)\]\);", cfp_js, _re.S)
+        assert m, f"Missing {const_name} in cfpRules.js"
+        return {s for s in _re.findall(r'"([^"]+)"', m.group(1))}
+
+    js_pfm = _js_set("PERMANENT_FAST_MANA")
+    js_gc = _js_set("GAME_CHANGERS") | js_pfm
+    js_mld = _js_set("LAND_DENIAL_NAMES")
+    assert js_pfm == deck_builder.PERMANENT_FAST_MANA_12, f"PFM mismatch: {js_pfm ^ deck_builder.PERMANENT_FAST_MANA_12}"
+    assert js_gc == deck_builder.GAME_CHANGERS_59, f"GC mismatch: {js_gc ^ deck_builder.GAME_CHANGERS_59}"
+    assert js_mld == deck_builder.MASS_LAND_DENIAL_CARDS, f"MLD mismatch: {js_mld ^ deck_builder.MASS_LAND_DENIAL_CARDS}"
+
+    # DFC normalization, plural extra-turn regex, MLD regex, and Sol Ring B1 gate
+    assert deck_builder.validate_deck_bracket(
+        [{"name": "Tergrid, God of Fright // Tergrid's Lantern", "oracle_text": ""}], 2
+    )["game_changers_count"] == 1
+    assert deck_builder.is_extra_turn_card({"name": "Time Stretch", "oracle_text": "Target player takes two extra turns after this one."}) is True
+    assert deck_builder.is_mass_land_denial_card({"name": "Devastation", "oracle_text": "Destroy all creatures and all lands. They can't be regenerated."}) is True
+    assert deck_builder.is_mass_land_denial_card({"name": "Keldon Firebombers", "oracle_text": "When Keldon Firebombers enters, each player sacrifices all lands they control except for three."}) is True
+    b1_sol = deck_builder.validate_deck_bracket([{"name": "Sol Ring", "oracle_text": "{T}: Add {C}{C}."}], 1)
+    assert b1_sol["compliant"] is False
+
+    # Backward innate guard: non-legendary artifact (Sol Ring) must NOT edge to legendary-only Heroes' Podium
+    sol_vec = synergy_engine.compile_card_vector({"name": "Sol Ring", "type_line": "Artifact", "oracle_text": "{T}: Add {C}{C}."})
+    podium_vec = synergy_engine.compile_card_vector({"name": "Heroes' Podium", "type_line": "Legendary Artifact", "oracle_text": "Each legendary creature you control gets +1/+1 for each other legendary creature you control."})
+    edge_score, _, _, _, _ = synergy_engine.evaluate_directed_edges(podium_vec, sol_vec, is_commander=False)
+    assert edge_score == 0.0, f"Expected 0.0 backward edge Sol Ring -> Heroes' Podium, got {edge_score}"
+
+    # Bracket validation gate: Ancient Tomb MUST fail Bracket 3 (Clash)
+    b3_bad = deck_builder.validate_deck_bracket(
+        [{"name": "Ancient Tomb", "oracle_text": "{T}: Add {C}{C}. Ancient Tomb deals 2 damage to you."}],
+        3,
+    )
+    assert b3_bad["compliant"] is False
+    assert b3_bad["fast_mana_count"] == 1
+
+    # Sol Ring alone must NOT trigger Permanent Fast Mana violation in Bracket 3
+    b3_sol = deck_builder.validate_deck_bracket(
+        [{"name": "Sol Ring", "oracle_text": "{T}: Add {C}{C}."}],
+        3,
+    )
+    assert b3_sol["compliant"] is True
+    assert b3_sol["fast_mana_count"] == 0
+
+    conn = db.get_connection()
+    try:
+        # GC commander counts toward B3 cap (Griselbrand + <=2 more GCs == <=3 total, compliant=True)
+        gris = deck_builder.build_deck(conn=conn, commander_name="Griselbrand", budget="unlimited", bracket=3)
+        assert gris["bracket_compliance"]["compliant"] is True, f"Griselbrand B3 failed: {gris['bracket_compliance']}"
+        assert gris["bracket_compliance"]["game_changers_count"] <= 3
+        assert "Griselbrand" in gris["bracket_compliance"]["game_changers_found"]
+        # Part 1: Jodah & other legendary-matters commanders parse correctly and hit >=25 legendary nonlands
+        jodah_row = db.get_card_by_name(conn, "Jodah, the Unifier")
+        jodah_vec = synergy_engine.compile_card_vector(jodah_row)
+        assert synergy_engine.is_legendary_historic_commander(jodah_vec) is True
+        assert "payoff_on_tokens" not in jodah_vec.tags
+        assert "spell_cast_any" not in jodah_vec.produces
+        jodah_arch = deck_builder.detect_commander_archetypes(jodah_row, cmd_vec=jodah_vec)
+        assert "legendary_historic_matters" in jodah_arch
+        assert "spellslinger" not in jodah_arch
+
+        for cmd, bud, br in (
+            ("Jodah, the Unifier", "budget", 4),
+            ("Jodah, the Unifier", "ultra_budget", 2),
+            ("Captain Sisay", "budget", 3),
+            ("Dihada, Binder of Wills", "budget", 3),
+            ("Shanid, Sleepers' Scourge", "budget", 3),
+        ):
+            d = deck_builder.build_deck(conn=conn, commander_name=cmd, budget=bud, bracket=br, house_rules=["no_combos"])
+            _assert_legal_budget_deck(d, set(d["commander"]["color_identity"]), max_price=50.0 if bud == "ultra_budget" else 100.0)
+            spells = [c for c in _all_deck_cards(d) if "land" not in (c.get("type_line") or "").lower() and c["name"] != cmd]
+            leg_cnt = sum(1 for c in spells if "legendary" in (c.get("type_line") or "").lower())
+            assert leg_cnt >= 25, f"{cmd} ({bud} B{br}) only got {leg_cnt} legendary nonlands in the 99"
+            assert d["coherence"]["coherence_pct"] >= 65.0
+            assert d["bracket_compliance"]["compliant"] is True
+
+        # Part 2: B1-B5 live compliance on unlimited budget
+        for br in (1, 2, 3, 4, 5):
+            bd = deck_builder.build_deck(conn=conn, commander_name="Atraxa, Praetors' Voice", budget="unlimited", bracket=br)
+            assert bd["bracket_compliance"]["compliant"] is True, f"B{br} failed compliance: {bd['bracket_compliance']}"
+            if br == 4:
+                assert bd["bracket_compliance"]["game_changers_count"] <= 6
+                assert bd["bracket_compliance"]["fast_mana_count"] <= 3
+                assert bd["bracket_compliance"]["mld_count"] == 0
+
+        # Featured episode decks validate at their quoted Dec 14, 2026 brackets
+        raw = (REPO_ROOT / "web" / "src" / "data" / "videoDecksData.js").read_text(encoding="utf-8")
+        vdecks = json.loads(raw[raw.index("["):raw.rindex("]") + 1])
+        for vd in vdecks[:3]:
+            parsed = []
+            for line in vd["manapoolExport"].splitlines():
+                s = line.strip()
+                if not s or s.startswith("//"):
+                    continue
+                qty_s, name = s.split(" ", 1)
+                row = db.get_card_by_name(conn, name) or {"name": name, "oracle_text": ""}
+                parsed.extend([row] * int(qty_s))
+            res = deck_builder.validate_deck_bracket(parsed, vd["bracket"])
+            assert res["compliant"] is True, f"{vd['id']} failed B{vd['bracket']}: {res['violations']}"
     finally:
         conn.close()

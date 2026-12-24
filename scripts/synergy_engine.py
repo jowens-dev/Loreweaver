@@ -291,6 +291,26 @@ MECHANICAL_TAG_PATTERNS: dict[str, list[str]] = {
         r"number\s+of\s+experience\s+counters\s+you\s+have",
         r"experience\s+counters?\s+you\s+have",
     ],
+    "legendary_historic_enabler": [
+        r"search\s+your\s+library\s+for\s+(?:a|an)\s+(?<!non)(?<!non-)(?:legendary|historic)\s+(?:(?:creature|permanent|artifact|enchantment|planeswalker|land|sorcery|instant)\s+)?card",
+        r"create\s+(?:a|an|two|\d+)\s+(?!nonlegendary\b)[^\n.]{0,30}(?<!non)(?<!non-)legendary\s+[^\n.]{0,25}token",
+        r"return\s+(?!target\s+nonlegendary\b)[^\n.]{0,30}(?<!non)(?<!non-)legendary\s+(?:(?:creature|permanent)\s+)?cards?\s+from\s+your\s+graveyard",
+        r"(?:reveal|look\s+at)\s+the\s+top\s+[^\n.]{0,20}cards?[^\n.]{0,40}\.\s*(?:you\s+may\s+)?put\s+[^\n.]{0,35}(?<!non)(?<!non-)(?:legendary|historic)\s+cards?",
+        r"add\s+[^\n.]{0,30}spend\s+this\s+mana\s+only\s+to\s+cast\s+(?:a\s+)?(?<!non)(?<!non-)(?:legendary|historic)",
+    ],
+    "payoff_on_legendary_historic": [
+        r"whenever\s+you\s+(?:cast|play)\s+(?:a|an|another)\s+(?<!non)(?<!non-)(?:legendary|historic)\s+(?:spell|card|permanent|creature|land)",
+        r"whenever\s+you\s+play\s+a\s+legendary\s+land\s+or\s+cast\s+a\s+legendary\s+spell",
+        r"(?:other\s+)?(?<!non)(?<!non-)legendary\s+(?:creatures?|permanents?|spells?)\s+you\s+(?:control|cast)\s+(?:get|have|cost)",
+        r"(?<!non)(?<!non-)historic\s+(?:permanents?|spells?|creatures?)\s+you\s+(?:control|cast)\s+(?:get|have|cost)",
+        r"search\s+your\s+library\s+for\s+(?:a|an)\s+(?<!non)(?<!non-)(?:legendary|historic)\s+(?:(?:creature|permanent|artifact|enchantment|planeswalker|land|sorcery|instant)\s+)?card",
+        r"(?:reveal|look\s+at)\s+the\s+top\s+[^\n.]{0,20}cards?[^\n.]{0,40}\.\s*(?:you\s+may\s+)?put\s+[^\n.]{0,35}(?<!non)(?<!non-)(?:legendary|historic)\s+cards?",
+        r"(?:exile|return)\s+(?!target\s+nonlegendary\b)[^\n.]{0,30}(?<!non)(?<!non-)legendary\s+(?:(?:creature|permanent)\s+)?cards?\s+from\s+your\s+graveyard",
+        r"for\s+each\s+(?:other\s+)?(?<!non)(?<!non-)(?:legendary|historic)\s+(?:creature|permanent|spell)\s+you\s+control",
+        r"whenever\s+(?:a|another)\s+(?<!non)(?<!non-)(?:legendary|historic)\s+(?:creature|permanent)\s+you\s+control\s+(?:enters|dies|attacks)",
+        r"(?<!non)(?<!non-)legendary\s+permanent\s+you\s+control\s+enters",
+        r"(?<!non)(?<!non-)legendary\s+cards?\s+in\s+your\s+graveyard",
+    ],
     "payoff_on_copy_clone": [
         r"the\s+\"legend\s+rule\"\s+doesn'?t\s+apply",
         r"except\s+it\s+isn'?t\s+legendary|except\s+it'?s\s+not\s+legendary|isn'?t\s+legendary\s+if",
@@ -377,8 +397,8 @@ MECHANICAL_TAG_PATTERNS: dict[str, list[str]] = {
         r"if\s+one\s+or\s+more\s+tokens\s+would\s+be\s+created",
         r"twice\s+that\s+many\s+of\s+those\s+tokens",
         r"whenever\s+a\s+creature\s+(?:you\s+control\s+)?enters.*?deals?\s+.*?\s+damage",
-        r"creatures\s+you\s+control\s+get\s+\+[1-9]/\+[1-9]",
-        r"creatures\s+you\s+control\s+get\s+\+x/\+x",
+        r"(?<!legendary )(?<!historic )creatures\s+you\s+control\s+get\s+\+[1-9]/\+[1-9]",
+        r"(?<!legendary )(?<!historic )creatures\s+you\s+control\s+get\s+\+x/\+x",
         r"draw\s+a\s+card\s+for\s+each\s+creature\s+you\s+control",
     ],
     "payoff_on_opponent_draw": [
@@ -460,7 +480,7 @@ class CardVector:
 
 
 # =============================================================================
-# Loreweaver Synergy Engine v2: 50-Event Producer / Consumer Tag Ontology
+# Loreweaver Synergy Engine v2: 51-Event Producer / Consumer Tag Ontology
 # =============================================================================
 
 ONTOLOGY_EVENTS: list[str] = [
@@ -514,6 +534,7 @@ ONTOLOGY_EVENTS: list[str] = [
     "combat_damage_to_player",
     "copy_clone_effects",
     "experience_counters",
+    "legendary_historic_matters",
 ]
 
 EVENT_LABELS: dict[str, str] = {
@@ -567,6 +588,7 @@ EVENT_LABELS: dict[str, str] = {
     "combat_damage_to_player": "combat-damage-to-player (saboteur)",
     "copy_clone_effects": "copy/clone effects",
     "experience_counters": "experience counters",
+    "legendary_historic_matters": "legendary/historic matters",
 }
 
 # Generic subtypes that should NOT auto-form tribal edges unless commander explicitly cares
@@ -783,6 +805,7 @@ PRODUCES_PATTERNS: dict[str, list[str]] = {
     "combat_damage_to_player": MECHANICAL_TAG_PATTERNS["payoff_on_saboteur"],
     "copy_clone_effects": MECHANICAL_TAG_PATTERNS["copy_clone_producer"],
     "experience_counters": MECHANICAL_TAG_PATTERNS["experience_enabler"],
+    "legendary_historic_matters": MECHANICAL_TAG_PATTERNS["legendary_historic_enabler"],
 }
 
 # Structured CONSUMES patterns: card triggers on / pays off / needs this event
@@ -846,7 +869,7 @@ CONSUMES_PATTERNS: dict[str, list[str]] = {
         r"whenever\s+you\s+create\s+[^\n.]{0,30}token",
         r"whenever\s+(?:a|another)\s+creature\s+you\s+control\s+enters(?![^\n.]{0,25}if\s+(?:you\s+cast|it\s+wasn'?t\s+a\s+token))[^\n.]{0,40}deals?\s+\d+\s+damage\s+to\s+each\s+opponent",
         r"equipped\s+creature\s+gets?\s+\+\d+/-1\b[\s\S]{0,80}whenever\s+equipped\s+creature\s+dies,\s*(?:you\s+may\s+)?draw\s+(?:a|two|\d+)\s+cards?",
-        r"creatures\s+you\s+control\s+get\s+\+[1-9]/\+[1-9]",
+        r"(?<!legendary )creatures\s+you\s+control\s+get\s+\+[1-9]/\+[1-9]",
         r"draw\s+a\s+card\s+for\s+each\s+creature\s+you\s+control",
     ],
     "treasure_token": [
@@ -1010,6 +1033,7 @@ CONSUMES_PATTERNS: dict[str, list[str]] = {
     ],
     "copy_clone_effects": MECHANICAL_TAG_PATTERNS["payoff_on_copy_clone"],
     "experience_counters": MECHANICAL_TAG_PATTERNS["payoff_on_experience"],
+    "legendary_historic_matters": MECHANICAL_TAG_PATTERNS["payoff_on_legendary_historic"],
 }
 
 # Precompile ontology regexes once at module import for speed
@@ -1121,6 +1145,11 @@ def is_experience_commander(cmd_vec: CardVector) -> bool:
         "experience counter" in cmd_vec.oracle_text
         and ("experience_counters" in cmd_vec.produces or "experience_counters" in cmd_vec.consumes)
     )
+
+
+def is_legendary_historic_commander(cmd_vec: CardVector) -> bool:
+    """Return True for commanders whose payoff requires legendary or historic spell/permanent density."""
+    return "legendary_historic_matters" in cmd_vec.consumes
 
 
 def is_tap_ping_death_commander(cmd_vec: CardVector) -> bool:
@@ -1530,6 +1559,22 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
         produces["experience_counters"] = 1.0
     if "experience_counters" in consumes:
         consumes["experience_counters"] = max(consumes["experience_counters"], 1.8)
+    # Distinguish legendary/historic cast triggers from generic spell_cast_any / tokens anthem false positives
+    if "legendary_historic_matters" in consumes:
+        consumes["legendary_historic_matters"] = max(consumes["legendary_historic_matters"], 1.8)
+        if not re.search(r"whenever\s+you\s+cast\s+(?:a|an)\s+(?:instant|sorcery|noncreature)\s+spell|whenever\s+you\s+cast\s+a\s+spell\b", norm_oracle):
+            produces.pop("spell_cast_any", None)
+            consumes.pop("spell_cast_any", None)
+        if not re.search(r"(?:create|tokens?\s+you\s+control|(?<!legendary )creatures\s+you\s+control\s+get\s+\+)", norm_oracle):
+            tags.discard("payoff_on_tokens")
+            consumes.pop("token_created", None)
+    if re.search(r"(?<!\w)(?:other\s+)?legendary\s+creatures\s+you\s+control\s+get\s+\+", norm_oracle) and not re.search(
+        r"(?:create|tokens?\s+you\s+control|(?<!legendary )(?<!other )creatures\s+you\s+control\s+get\s+\+)",
+        norm_oracle,
+    ):
+        tags.discard("payoff_on_tokens")
+        consumes.pop("token_created", None)
+
     if "copy_clone_effects" not in produces:
         tags.discard("copy_clone_producer")
     if "copy_clone_effects" not in consumes:
@@ -1698,6 +1743,18 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
         if "land_etb" not in produces:
             produces["land_etb"] = 0.8
             innate_produces.add("land_etb")
+    # Innate legendary / historic nonland card producer (feeds legendary_historic_matters consumers)
+    if "land" not in type_line and (
+        "legendary" in type_line or "artifact" in type_line or "saga" in raw_subtypes
+    ):
+        if "legendary" in type_line:
+            if "legendary_historic_matters" not in produces:
+                produces["legendary_historic_matters"] = 1.2
+                innate_produces.add("legendary_historic_matters")
+        elif "legendary_historic_matters" not in produces:
+            # Artifacts & Sagas are historic (secondary weight; legendary cards remain stronger)
+            produces["legendary_historic_matters"] = 0.7
+            innate_produces.add("legendary_historic_matters")
 
     # Down-weight incidental self-counters (Korvold/Yahenni/Grimgrin) so they stay secondary
     if "counter_placed" in produces and not has_counter_plan(oracle):
@@ -1978,6 +2035,20 @@ def score_commander_payoff_alignment(
             bonus += 45.0
             notes.append(f"Deathtouch/untap enabler accelerating {cmd_vec.name}'s targeted kills")
 
+    # 26. Legendary / historic matters commanders (legendary nonlands & historic/legendary payoffs)
+    if is_legendary_historic_commander(cmd_vec):
+        tl = (cand_vec.type_line or "").lower()
+        cmd_cares_historic = "historic" in cmd_vec.oracle_text
+        if "legendary" in tl and "land" not in tl:
+            bonus += 35.0
+            notes.append(f"Legendary spell triggering {cmd_vec.name}")
+        elif cmd_cares_historic and ("artifact" in tl or "saga" in tl) and "land" not in tl:
+            bonus += 25.0
+            notes.append(f"Historic spell triggering {cmd_vec.name}")
+        if "payoff_on_legendary_historic" in cand_vec.tags:
+            bonus += 40.0
+            notes.append(f"Legendary/historic payoff scaling with {cmd_vec.name}")
+
     return (bonus, notes)
 
 
@@ -2190,6 +2261,7 @@ _EVENT_EDGE_WEIGHTS: dict[str, float] = {
     "combat_damage_to_player": 1.9,
     "copy_clone_effects": 2.0,
     "experience_counters": 2.0,
+    "legendary_historic_matters": 2.1,
 }
 
 
@@ -2278,12 +2350,17 @@ def evaluate_directed_edges(
         if is_innate:
             if suppress_innate_redirect_nonbo and ev == "artifact_cast":
                 continue
-            if not (ev.startswith("tribal:") or (is_commander and ev in {"artifact_cast", "creature_cast", "enchantment_cast", "instant_sorcery_cast", "land_etb"})):
+            if not (ev.startswith("tribal:") or ev == "legendary_historic_matters" or (is_commander and ev in {"artifact_cast", "creature_cast", "enchantment_cast", "instant_sorcery_cast", "land_etb"})):
                 continue
         ew = _event_weight(ev)
         if ev == "creature_dies" and death_doubled:
             ew *= 1.8
-        edge_score = prod_w * cons_w * ew * (0.45 if is_innate and not ev.startswith("tribal:") else 1.0)
+        # Only boost historic artifacts/sagas when target actually says "historic"
+        if ev == "legendary_historic_matters" and is_innate:
+            cand_is_leg = "legendary" in (cand_vec.type_line or "").lower()
+            if not cand_is_leg and "historic" not in (target_vec.oracle_text or "").lower():
+                continue
+        edge_score = prod_w * cons_w * ew * (0.45 if is_innate and ev not in {"legendary_historic_matters"} and not ev.startswith("tribal:") else 1.0)
         fwd_edges.append((ev, edge_score))
         if not is_innate:
             fwd_non_innate.add(ev)
@@ -2306,7 +2383,11 @@ def evaluate_directed_edges(
                 continue
         is_innate = ev in target_vec.innate_produces
         if is_innate:
-            if not ev.startswith("tribal:"):
+            if not (ev.startswith("tribal:") or ev == "legendary_historic_matters"):
+                continue
+        if ev == "legendary_historic_matters" and is_innate:
+            target_is_leg = "legendary" in (target_vec.type_line or "").lower()
+            if not target_is_leg and "historic" not in (cand_vec.oracle_text or "").lower():
                 continue
         ew = _event_weight(ev)
         if ev == "creature_dies" and death_doubled:

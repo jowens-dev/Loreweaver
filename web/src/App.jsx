@@ -148,7 +148,6 @@ function App() {
     `37 Wastes\n\n` +
     `// Spells\n` +
     `1 Sol Ring\n` +
-    `1 Mana Vault\n` +
     `1 Thran Dynamo\n` +
     `1 Mind Stone\n` +
     `1 Worn Powerstone\n` +
@@ -802,11 +801,11 @@ function App() {
                   style={{ height: '8px', padding: 0 }}
                 />
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.65rem', marginTop: '4px', color: 'var(--text-accent)' }}>
-                  <span>1: Battlecruiser</span>
-                  <span>2: Precon+</span>
-                  <span>3: Focused</span>
-                  <span>4: Optimized</span>
-                  <span>5: cEDH</span>
+                  <span>1: Exhibition</span>
+                  <span>2: Battlecruiser</span>
+                  <span>3: Clash</span>
+                  <span>4: High-Power</span>
+                  <span>5: Unlimited</span>
                 </div>
               </div>
 
@@ -825,7 +824,7 @@ function App() {
                       setHasInteracted(true);
                     }
                   }}
-                  placeholder="1 Sol Ring&#10;1 Mana Crypt..."
+                  placeholder="1 Sol Ring&#10;1 Arcane Signet..."
                 />
               </div>
 
@@ -934,9 +933,18 @@ function App() {
                     <span>Game Changers List:</span>
                     <span style={{ 
                       fontWeight: 'bold', 
-                      color: results.ix.gameChangersFound.length > (bracket === 3 ? 3 : (bracket >= 4 ? 40 : 0)) ? 'var(--color-red)' : 'var(--color-green)'
+                      color: results.ix.gameChangersFound.length > (bracket === 3 ? 3 : (bracket === 4 ? 6 : (bracket === 5 ? 999 : 0))) ? 'var(--color-red)' : 'var(--color-green)'
                     }}>
-                      {results.ix.gameChangersFound.length} / {bracket === 3 ? '3' : (bracket >= 4 ? 'Unlimited' : '0')} allowed
+                      {results.ix.gameChangersFound.length} / {bracket === 3 ? '3' : (bracket === 4 ? '6' : (bracket === 5 ? 'Unlimited' : '0'))} allowed
+                    </span>
+                  </div>
+                  <div className="theme-row" style={{ marginTop: '6px' }}>
+                    <span>Permanent Fast Mana:</span>
+                    <span style={{
+                      fontWeight: 'bold',
+                      color: (results.ix.permanentFastManaFound?.length || 0) > (bracket === 4 ? 3 : (bracket === 5 ? 999 : 0)) ? 'var(--color-red)' : 'var(--color-green)'
+                    }}>
+                      {results.ix.permanentFastManaFound?.length || 0} / {bracket === 4 ? '3' : (bracket === 5 ? 'Unlimited' : '0')} allowed
                     </span>
                   </div>
 
@@ -1068,7 +1076,7 @@ function App() {
                       <div style={{ marginTop: '10px', backgroundColor: 'var(--bg-input)', padding: '12px', borderRadius: '8px', fontSize: '0.82rem', color: 'var(--text-accent)', lineHeight: 1.5 }}>
                         {status === 'vanilla_generic'
                           ? 'This commander has no rules text to generate graph trigger→payoff edges. Rather than showing a misleading 0% score, this build is tuned as a curve-efficient generic deck (ramp, card draw, removal, and standalone combat threats).'
-                          : 'This commander uses niche/unmodeled mechanics outside the current 49-event graph ontology. Rather than showing a misleading 0% score, the 99 prioritizes standalone role cards and format staples.'}
+                          : 'This commander uses niche/unmodeled mechanics outside the current 51-event graph ontology. Rather than showing a misleading 0% score, the 99 prioritizes standalone role cards and format staples.'}
                       </div>
                     ) : (
                     <>

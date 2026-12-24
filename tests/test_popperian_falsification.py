@@ -192,11 +192,17 @@ def test_falsification_vector_f_banned_commanders_rejected():
         "Leovold, Emissary of Trest",
         "Rofellos, Llanowar Emissary",
         "Iona, Shield of Emeria",
-        "Griselbrand"
+        "Emrakul, the Aeons Torn"
     ]
     for b_cmd in banned_commanders:
         with pytest.raises(ValueError, match="tournament-legal"):
             deck_builder.build_deck(conn=conn, commander_name=b_cmd, bracket=3)
+
+    # Dec 14, 2026 unbans: Griselbrand & Sylvan Primordial are legal again as Game Changers
+    for unbanned in ("Griselbrand", "Sylvan Primordial"):
+        row = db.get_card_by_name(conn, unbanned)
+        assert row is not None and row.get("commander_legal"), f"{unbanned} should be legal post-Dec 14, 2026"
+        assert unbanned.lower() in deck_builder.GAME_CHANGERS_59
 
     # Autocomplete and search must also never return them
     for b_cmd in banned_commanders:

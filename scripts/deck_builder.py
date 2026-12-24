@@ -2,7 +2,7 @@
 
 Builds complete, tournament-legal 100-card Commander decks from scratch based on:
 1. Commander or Deck Idea prompt
-2. Bracket preference (1: Exhibition, 2: Precon, 3: Optimized, 4: High-Power Unrestricted, 5: cEDH Meta)
+2. Bracket preference (1: Exhibition, 2: Battlecruiser, 3: Clash, 4: High-Power, 5: Unlimited)
 3. Budget tier ('budget', 'moderate', 'unlimited')
 4. Color preference
 5. Preferred win condition ('combat', 'combo', 'drain', 'stax', 'burn', 'voltron', 'mill')
@@ -41,6 +41,7 @@ try:
         is_cmd_damage_death_commander,
         is_copy_clone_commander,
         is_experience_commander,
+        is_legendary_historic_commander,
         is_positive_aura,
         is_saboteur_commander,
         is_tap_ping_death_commander,
@@ -75,6 +76,7 @@ except ImportError:
         is_cmd_damage_death_commander,
         is_copy_clone_commander,
         is_experience_commander,
+        is_legendary_historic_commander,
         is_positive_aura,
         is_saboteur_commander,
         is_tap_ping_death_commander,
@@ -128,100 +130,251 @@ COLOR_MAP: dict[str, set[str]] = {
 
 WUBRG_ORDER = ["W", "U", "B", "R", "G"]
 
-# --- BRACKET CONFIGURATIONS ---
+# --- BRACKET CONFIGURATIONS (WotC Commander Brackets Beta Update — Dec 14, 2026) ---
 BRACKET_CONFIGS = {
     1: {
-        "name": "Exhibition / Thematic",
-        "description": "Narrative, tribal, or low-power theme. No fast mana, zero tutors, and zero infinite combos.",
+        "name": "Exhibition",
+        "setup_turns": "~9",
+        "description": "Exhibition (~9 setup turns): 0 Game Changers, 0 Permanent Fast Mana, no 2-card combos, no mass land denial, extra-turn intent <=1 (no recursion).",
         "target_lands": 38,
         "target_ramp": 8,
         "target_draw": 10,
         "target_removal": 8,
         "target_synergy": 32,
         "target_win_con": 3,
+        "max_game_changers": 0,
+        "max_fast_mana": 0,
         "allow_fast_mana": False,
         "allow_sol_ring": False,
-        "allow_tutors": False,
+        "allow_tutors": True,
         "allow_combos": False,
+        "allow_mld": False,
+        "max_extra_turns": 1,
         "cedh_meta": False,
         "target_avg_cmc": 3.8,
     },
     2: {
-        "name": "Core Casual / Upgraded Precon",
-        "description": "Upgraded preconstructed level. Fair, board-centric Magic. Standard ramp (Sol Ring, Signets, Cultivate). No 2-card infinites or cheap tutors.",
+        "name": "Battlecruiser",
+        "setup_turns": "~8",
+        "description": "Battlecruiser (~8 setup turns): 0 Game Changers, 0 Permanent Fast Mana, no 2-card combos, no mass land denial, extra-turn intent <=1 (no recursion).",
         "target_lands": 37,
         "target_ramp": 10,
         "target_draw": 10,
         "target_removal": 10,
         "target_synergy": 28,
         "target_win_con": 4,
+        "max_game_changers": 0,
+        "max_fast_mana": 0,
         "allow_fast_mana": False,
         "allow_sol_ring": True,
-        "allow_tutors": False,
+        "allow_tutors": True,
         "allow_combos": False,
+        "allow_mld": False,
+        "max_extra_turns": 1,
         "cedh_meta": False,
         "target_avg_cmc": 3.4,
     },
     3: {
-        "name": "Optimized Casual",
-        "description": "High synergy, focused win conditions, resilient mana base, responsive interaction, and multi-card combos.",
+        "name": "Clash",
+        "setup_turns": "~7",
+        "description": "Clash (~7 setup turns): <=3 Game Changers, ZERO Permanent Fast Mana, no 2-card combos at any point, no mass land denial, extra-turn intent <=1 (no recursion).",
         "target_lands": 35,
         "target_ramp": 11,
         "target_draw": 11,
         "target_removal": 12,
         "target_synergy": 26,
         "target_win_con": 4,
+        "max_game_changers": 3,
+        "max_fast_mana": 0,
         "allow_fast_mana": False,
         "allow_sol_ring": True,
         "allow_tutors": True,
-        "allow_combos": True,
+        "allow_combos": False,
+        "allow_mld": False,
+        "max_extra_turns": 1,
         "cedh_meta": False,
         "target_avg_cmc": 2.9,
     },
     4: {
-        "name": "High-Power Unrestricted",
-        "description": "Maximum power casual / fringe cEDH. Explosive fast mana, unrestricted combos, and top tutors without being locked into tournament cEDH meta staples.",
+        "name": "High-Power",
+        "setup_turns": "~5",
+        "description": "High-Power (~5 setup turns): <=6 Game Changers, <=3 Permanent Fast Mana, combos & extra turns allowed, NO mass land denial.",
         "target_lands": 33,
         "target_ramp": 13,
         "target_draw": 12,
         "target_removal": 13,
         "target_synergy": 24,
         "target_win_con": 4,
+        "max_game_changers": 6,
+        "max_fast_mana": 3,
         "allow_fast_mana": True,
         "allow_sol_ring": True,
         "allow_tutors": True,
         "allow_combos": True,
+        "allow_mld": False,
+        "max_extra_turns": None,
         "cedh_meta": False,
         "target_avg_cmc": 2.4,
     },
     5: {
-        "name": "Competitive EDH (cEDH Meta)",
-        "description": "The tournament cEDH metagame. Razor-thin curve, full fast mana suite, free counterspells, and compact tournament-winning combo lines.",
+        "name": "Unlimited",
+        "setup_turns": "Any",
+        "description": "Unlimited: no bracket restrictions (old B4 + cEDH merged).",
         "target_lands": 28,
         "target_ramp": 15,
         "target_draw": 12,
         "target_removal": 15,
         "target_synergy": 25,
         "target_win_con": 4,
+        "max_game_changers": None,
+        "max_fast_mana": None,
         "allow_fast_mana": True,
         "allow_sol_ring": True,
         "allow_tutors": True,
         "allow_combos": True,
+        "allow_mld": True,
+        "max_extra_turns": None,
         "cedh_meta": True,
         "target_avg_cmc": 1.6,
     },
 }
 
-# --- CARD RESTRICTION LISTS ---
-FAST_MANA_CARDS = {
-    "mox diamond", "chrome mox", "lotus petal", "mox opal",
-    "mana vault", "grim monolith", "ancient tomb", "lion's eye diamond"
-}
+# --- OFFICIAL DEC 14, 2026 GAME CHANGERS LIST (59 cards across 5 categories) ---
+def _gc_key(name: str) -> str:
+    """Normalize a card name (stripping back-face ' // ...') for GC/PFM/MLD lookup."""
+    s = (name or "").strip().lower()
+    return s.split(" // ", 1)[0].strip() if " // " in s else s
 
-NO_FAST_MANA_CARDS = FAST_MANA_CARDS | {
-    "sol ring", "ancient tomb", "mox diamond", "chrome mox",
-    "lotus petal", "mox opal", "mana vault", "grim monolith",
-    "lion's eye diamond", "jeweled lotus", "mana crypt", "mox amber"
+
+GAME_CHANGERS_DISRUPTION: set[str] = {
+    "aura shards", "braids, cabal minion", "cyclonic rift", "drannith magistrate",
+    "farewell", "fierce guardianship", "force of will", "glacial chasm",
+    "grand arbiter augustin iv", "humility", "narset, parter of veils",
+    "notion thief", "opposition agent", "orcish bowmasters",
+    "teferi's protection", "tergrid, god of fright", "the tabernacle at pendrell vale",
+}
+GAME_CHANGERS_TUTORS: set[str] = {
+    "crop rotation", "demonic consultation", "demonic tutor", "enlightened tutor",
+    "entomb", "gamble", "gifts ungiven", "imperial seal", "intuition",
+    "mystical tutor", "natural order", "survival of the fittest", "tainted pact",
+    "vampiric tutor", "worldly tutor",
+}
+GAME_CHANGERS_RESOURCE: set[str] = {
+    "bolas's citadel", "field of the dead", "griselbrand", "jeska's will",
+    "mana drain", "necropotence", "rhystic study", "seedborn muse",
+    "smothering tithe", "sylvan primordial", "the one ring",
+}
+PERMANENT_FAST_MANA_12: set[str] = {
+    "ancient tomb", "chrome mox", "gaea's cradle", "gemstone caverns",
+    "grim monolith", "lion's eye diamond", "mana vault", "mishra's workshop",
+    "mox amber", "mox diamond", "mox opal", "serra's sanctum",
+}
+GAME_CHANGERS_COMBO: set[str] = {
+    "ad nauseam", "displacer kitten", "thassa's oracle", "underworld breach",
+}
+GAME_CHANGERS_59: set[str] = (
+    GAME_CHANGERS_DISRUPTION
+    | GAME_CHANGERS_TUTORS
+    | GAME_CHANGERS_RESOURCE
+    | PERMANENT_FAST_MANA_12
+    | GAME_CHANGERS_COMBO
+)
+
+# Mass Land Denial (hindering 4+ lands per player without replacement; barred B1-B4)
+MASS_LAND_DENIAL_CARDS: set[str] = {
+    "armageddon", "ravages of war", "cataclysm", "obliterate", "jokulhaups",
+    "decree of annihilation", "ruination", "sunder", "fall of the thran",
+    "winter orb", "static orb", "stasis", "winter moon", "blood moon",
+    "magus of the moon", "back to basics", "hokori, dust drinker",
+    "rising waters", "mana vortex", "devastation", "keldon firebombers",
+    "global ruin", "worldslayer", "apocalypse", "wildfire",
+    "destructive force", "thoughts of ruin", "contamination",
+}
+_MLD_ORACLE_RE = re.compile(
+    r"(?:destroy|exile|sacrifices?|return)\s+all\s+(?:creatures\s+and\s+(?:all\s+)?)?(?:nonbasic\s+)?lands"
+    r"|lands\s+don'?t\s+untap"
+    r"|nonbasic\s+lands\s+are\s+(?:mountains|islands|swamps|plains|forests|wastes)",
+    re.IGNORECASE,
+)
+_EXTRA_TURN_RE = re.compile(
+    r"\btakes?\s+(?:an|two|three|four|five|\d+|additional)\s+extra\s+turns?\b",
+    re.IGNORECASE,
+)
+
+
+def is_mass_land_denial_card(card: dict[str, Any]) -> bool:
+    """Return True for cards that hinder 4+ lands per player without replacement (MLD)."""
+    nl = _gc_key(card.get("name") or "")
+    if nl in MASS_LAND_DENIAL_CARDS:
+        return True
+    return bool(_MLD_ORACLE_RE.search(card.get("oracle_text") or ""))
+
+
+def is_extra_turn_card(card: dict[str, Any]) -> bool:
+    """Return True for cards that grant one or more extra turns."""
+    return bool(_EXTRA_TURN_RE.search(card.get("oracle_text") or ""))
+
+
+def validate_deck_bracket(cards: list[dict[str, Any]], target_bracket: int) -> dict[str, Any]:
+    """Audit a deck against the Dec 14, 2026 Commander Brackets Beta rules.
+
+    Returns exact counts, offending card names, and compliance status.
+    """
+    b = max(1, min(5, int(target_bracket)))
+    cfg = BRACKET_CONFIGS[b]
+    gc_found = sorted({c["name"] for c in cards if _gc_key(c.get("name") or "") in GAME_CHANGERS_59})
+    pfm_found = sorted({c["name"] for c in cards if _gc_key(c.get("name") or "") in PERMANENT_FAST_MANA_12})
+    sol_ring_found = sorted({c["name"] for c in cards if _gc_key(c.get("name") or "") == "sol ring"})
+    combo_found = sorted({c["name"] for c in cards if _gc_key(c.get("name") or "") in DISALLOWED_LOW_BRACKET_COMBOS})
+    mld_found = sorted({c["name"] for c in cards if is_mass_land_denial_card(c)})
+    et_found = sorted({c["name"] for c in cards if is_extra_turn_card(c)})
+
+    violations: list[str] = []
+    max_gc = cfg["max_game_changers"]
+    max_pfm = cfg["max_fast_mana"]
+    max_et = cfg["max_extra_turns"]
+
+    if max_gc is not None and len(gc_found) > max_gc:
+        violations.append(f"Game Changers {len(gc_found)} > {max_gc} ({', '.join(gc_found)})")
+    if max_pfm is not None and len(pfm_found) > max_pfm:
+        violations.append(f"Permanent Fast Mana {len(pfm_found)} > {max_pfm} ({', '.join(pfm_found)})")
+    if not cfg["allow_sol_ring"] and sol_ring_found:
+        violations.append(f"Sol Ring barred in B{b} ({', '.join(sol_ring_found)})")
+    if not cfg["allow_combos"] and combo_found:
+        violations.append(f"Disallowed 2-card combo pieces in B{b} ({', '.join(combo_found)})")
+    if not cfg["allow_mld"] and mld_found:
+        violations.append(f"Mass Land Denial barred in B{b} ({', '.join(mld_found)})")
+    if max_et is not None and len(et_found) > max_et:
+        violations.append(f"Extra-turn cards {len(et_found)} > {max_et} ({', '.join(et_found)})")
+
+    return {
+        "bracket": b,
+        "bracket_name": cfg["name"],
+        "setup_turns": cfg["setup_turns"],
+        "compliant": len(violations) == 0,
+        "violations": violations,
+        "game_changers_count": len(gc_found),
+        "game_changers_max": max_gc,
+        "game_changers_found": gc_found,
+        "fast_mana_count": len(pfm_found),
+        "fast_mana_max": max_pfm,
+        "fast_mana_found": pfm_found,
+        "combo_pieces_count": len(combo_found),
+        "combo_pieces_found": combo_found,
+        "mld_count": len(mld_found),
+        "mld_found": mld_found,
+        "extra_turns_count": len(et_found),
+        "extra_turns_max": max_et,
+        "extra_turns_found": et_found,
+    }
+
+
+# --- CARD RESTRICTION LISTS ---
+# Note: Sol Ring is intentionally excluded from PERMANENT_FAST_MANA_12 per Dec 14, 2026 rules.
+FAST_MANA_CARDS = set(PERMANENT_FAST_MANA_12)
+
+NO_FAST_MANA_CARDS = PERMANENT_FAST_MANA_12 | {
+    "sol ring", "lotus petal", "jeweled lotus", "mana crypt"
 }
 
 CHEAP_TUTORS = {
@@ -2075,6 +2228,36 @@ ARCHETYPE_PAYOFF_STAPLES: dict[str, list[str]] = {
         "Inexorable Tide",
         "Grateful Apparition",
     ],
+    "legendary_historic_matters": [
+        "Relic of Legends",
+        "Honor-Worn Shaku",
+        "Time of Need",
+        "Search for Glory",
+        "Board the Weatherlight",
+        "Flowering of the White Tree",
+        "Heroes' Podium",
+        "Day of Destiny",
+        "Urza's Ruinous Blast",
+        "Primevals' Glorious Rebirth",
+        "Reki, the History of Kamigawa",
+        "Shanid, Sleepers' Scourge",
+        "Kethis, the Hidden Hand",
+        "Arvad the Cursed",
+        "Jhoira, Weatherlight Captain",
+        "Bard Class",
+        "Gwenna, Eyes of Gaea",
+        "Cadric, Soul Kindler",
+        "Ratadrabik of Urborg",
+        "Teshar, Ancestor's Apostle",
+        "Kolvori, God of Kinship",
+        "Weatherlight",
+        "Dihada, Binder of Wills",
+        "Esika, God of the Tree",
+        "Jodah's Codex",
+        "Yoshimaru, Ever Faithful",
+        "General's Enforcer",
+        "Skrelv, Defector Mite",
+    ],
 }
 
 # Dedicated tap-ping / deathtouch / untap staples injected ONLY for tap-ping targeted-death commanders
@@ -2149,6 +2332,7 @@ ARCHETYPE_FLOOR_MIN: dict[str, int] = {
     "copy_clone_effects": 4,
     "aura_voltron": 5,
     "experience_counters": 4,
+    "legendary_historic_matters": 5,
 }
 
 # Thin-pool floor overrides applied at ultra_budget ($2.50/card cap) so floors remain achievable
@@ -2157,12 +2341,14 @@ ARCHETYPE_FLOOR_MIN_UB: dict[str, int] = {
     "mass_reanimation": 3,
     "spell_redirect_search": 3,
     "hellbent_madness": 3,
+    "legendary_historic_matters": 3,
 }
 
 # Deterministic iteration order so core primary engines always secure floor slots first
 ARCHETYPE_PRIORITY: list[str] = [
     "spell_redirect_search",
     "commander_damage_death",
+    "legendary_historic_matters",
     "draw_punish_wheels",
     "defender",
     "landfall",
@@ -2410,6 +2596,9 @@ def detect_commander_archetypes(
     if is_aura_commander(cmd_vec):
         archetypes.add("aura_voltron")
 
+    if is_legendary_historic_commander(cmd_vec):
+        archetypes.add("legendary_historic_matters")
+
     # --- Part 1: map remaining specific ontology events to real build-around archetypes ---
     non_innate_p = set(cmd_vec.produces.keys()) - cmd_vec.innate_produces
     cons_ev = set(cmd_vec.consumes.keys())
@@ -2422,8 +2611,16 @@ def detect_commander_archetypes(
         archetypes.add("planeswalker_superfriends")
 
     if (
+        "legendary_historic_matters" not in archetypes
+        and (
+            "instant_sorcery_cast" in cons_ev
+            or bool(re.search(r"\bmagecraft\b|whenever\s+you\s+cast\s+(?:an\s+instant|a\s+sorcery|a\s+noncreature|your\s+second\s+spell)", cmd_o))
+        )
+    ):
+        archetypes.add("spellslinger")
+    elif "legendary_historic_matters" in archetypes and (
         "instant_sorcery_cast" in cons_ev
-        or bool(re.search(r"\bmagecraft\b|whenever\s+you\s+cast\s+(?:an\s+instant|a\s+sorcery|a\s+noncreature|your\s+second\s+spell)", cmd_o))
+        or bool(re.search(r"\bmagecraft\b|whenever\s+you\s+cast\s+(?:an\s+instant|a\s+sorcery|a\s+noncreature)", cmd_o))
     ):
         archetypes.add("spellslinger")
 
@@ -2792,6 +2989,18 @@ def score_synergy(
         elif is_positive_aura(card):
             score += 38.0
             matched_archetype = True
+    if "legendary_historic_matters" in arch_set:
+        cand_is_leg_nonland = "legendary" in type_line and "land" not in type_line
+        cmd_wants_hist = "historic" in cmd_text
+        if "payoff_on_legendary_historic" in cand_vec.tags:
+            score += 45.0
+            matched_archetype = True
+        elif cand_is_leg_nonland:
+            score += 30.0
+            matched_archetype = True
+        elif cmd_wants_hist and ("artifact" in type_line or "saga" in type_line) and "land" not in type_line:
+            score += 20.0
+            matched_archetype = True
 
     # 11. Artifacts / Equipment / Voltron (split Equipment vs Artifact; bare type-line gets tiebreaker only, NEVER matched_archetype/+15)
     type_tiebreaker = 0.0
@@ -2896,16 +3105,26 @@ def assemble_lands(
     house_rules: set[str] | None = None,
     custom_bans: set[str] | None = None,
     intents: dict[str, Any] | None = None,
-    remaining_budget: float | None = None
+    remaining_budget: float | None = None,
+    existing_gc_count: int = 0,
+    existing_pfm_count: int = 0,
 ) -> list[dict[str, Any]]:
     """Assemble a balanced, legal land base with staples, dual lands, and pip-proportional basics."""
     lands: list[dict[str, Any]] = []
     used_names: set[str] = set()
     spent_land_budget = 0.0
+    gc_used = existing_gc_count
+    pfm_used = existing_pfm_count
+    cfg_land = BRACKET_CONFIGS[max(1, min(5, int(bracket)))]
 
     def try_add(card_name: str) -> bool:
-        nonlocal spent_land_budget
+        nonlocal spent_land_budget, gc_used, pfm_used
+        ck = _gc_key(card_name)
         if card_name.lower() in used_names:
+            return False
+        if cfg_land["max_game_changers"] is not None and ck in GAME_CHANGERS_59 and gc_used >= cfg_land["max_game_changers"]:
+            return False
+        if cfg_land["max_fast_mana"] is not None and ck in PERMANENT_FAST_MANA_12 and pfm_used >= cfg_land["max_fast_mana"]:
             return False
         card_price = get_card_price(conn, card_name)
         if is_card_excluded(
@@ -2929,6 +3148,10 @@ def assemble_lands(
             lands.append(c)
             used_names.add(card_name.lower())
             spent_land_budget += eff_p
+            if ck in GAME_CHANGERS_59:
+                gc_used += 1
+            if ck in PERMANENT_FAST_MANA_12:
+                pfm_used += 1
             return True
         return False
 
@@ -3499,6 +3722,30 @@ def query_targeted_synergy_candidates(
             ORDER BY edhrec_rank ASC LIMIT 60
         """
         cursor.execute(sql, legal_ids)
+        targeted.extend([db.parse_card_row(r) for r in cursor.fetchall()])
+
+    if "legendary_historic_matters" in archetypes:
+        sql_leg = f"""
+            SELECT id, name, name_lower, mana_cost, cmc, type_line, types,
+                   subtypes, colors, color_identity, oracle_text, flavor_text,
+                   set_code, set_type, layout, reprint, keywords, image_url, edhrec_rank,
+                   is_commander, commander_legal
+            FROM cards
+            WHERE color_identity IN ({placeholders})
+              AND commander_legal = 1
+              AND edhrec_rank IS NOT NULL
+              AND (
+                (type_line LIKE '%Legendary%' AND type_line NOT LIKE '%Land%')
+                OR oracle_text LIKE '%legendary spell%'
+                OR oracle_text LIKE '%legendary creature%'
+                OR oracle_text LIKE '%legendary permanent%'
+                OR oracle_text LIKE '%legendary card%'
+                OR oracle_text LIKE '%historic spell%'
+                OR oracle_text LIKE '%historic permanent%'
+              )
+            ORDER BY edhrec_rank ASC LIMIT 120
+        """
+        cursor.execute(sql_leg, legal_ids)
         targeted.extend([db.parse_card_row(r) for r in cursor.fetchall()])
 
     if "copy_clone_effects" in archetypes:
@@ -4246,17 +4493,15 @@ def build_deck(
         if block_free_cast_hosers and is_free_cast_counter_hoser(c):
             continue
 
-        if not cfg["allow_fast_mana"] and name_lower in FAST_MANA_CARDS:
+        if not cfg["allow_fast_mana"] and name_lower in PERMANENT_FAST_MANA_12:
             continue
         if not cfg["allow_sol_ring"] and name_lower == "sol ring":
             continue
-        if not cfg["allow_tutors"] and name_lower in NO_TUTORS_CARDS:
-            continue
-        if bracket <= 3 and name_lower in CHEAP_TUTORS:
-            continue
         if not cfg["allow_combos"] and name_lower in DISALLOWED_LOW_BRACKET_COMBOS:
             continue
-        if bracket <= 3 and name_lower in {"thassa's oracle", "demonic consultation", "underworld breach", "lion's eye diamond"}:
+        if not cfg["allow_mld"] and is_mass_land_denial_card(c):
+            continue
+        if cfg["max_game_changers"] == 0 and name_lower in GAME_CHANGERS_59:
             continue
         if budget in {"budget", "ultra_budget"} and name_lower in EXPENSIVE_RESERVED_LIST:
             continue
@@ -4340,6 +4585,31 @@ def build_deck(
             return False
         if block_free_cast_hosers and is_free_cast_counter_hoser(card):
             return False
+        # Dec 14, 2026 live bracket cap enforcement (GC, Permanent Fast Mana, MLD, Extra-Turn)
+        # Always include commanders so GC/PFM/ET commanders consume their slot instead of overflowing!
+        ck = _gc_key(card["name"])
+        if not cfg["allow_mld"] and is_mass_land_denial_card(card):
+            return False
+        if not cfg["allow_combos"] and ck in DISALLOWED_LOW_BRACKET_COMBOS:
+            return False
+        if ck in GAME_CHANGERS_59 and cfg["max_game_changers"] is not None:
+            cur_gc = sum(1 for c_obj in commanders if _gc_key(c_obj.get("name") or "") in GAME_CHANGERS_59) + sum(
+                1 for nm in deck_cards if _gc_key(nm) in GAME_CHANGERS_59
+            )
+            if cur_gc >= cfg["max_game_changers"]:
+                return False
+        if ck in PERMANENT_FAST_MANA_12 and cfg["max_fast_mana"] is not None:
+            cur_pfm = sum(1 for c_obj in commanders if _gc_key(c_obj.get("name") or "") in PERMANENT_FAST_MANA_12) + sum(
+                1 for nm in deck_cards if _gc_key(nm) in PERMANENT_FAST_MANA_12
+            )
+            if cur_pfm >= cfg["max_fast_mana"]:
+                return False
+        if cfg["max_extra_turns"] is not None and is_extra_turn_card(card):
+            cur_et = sum(1 for c_obj in commanders if is_extra_turn_card(c_obj)) + sum(
+                1 for c_obj in deck_cards.values() if is_extra_turn_card(c_obj)
+            )
+            if cur_et >= cfg["max_extra_turns"]:
+                return False
         eff_p = 0.25 if c_price == DEFAULT_SENTINEL_PRICE else float(c_price)
         if enforce_running_budget and enforce_budget_cap and (running_price + eff_p > budget_total_target - land_reserve):
             return False
@@ -4476,17 +4746,15 @@ def build_deck(
                         continue
                     if "land" in classify_card_role(t_card) or "land" in (t_card.get("type_line") or "").lower():
                         continue
-                    if not cfg["allow_fast_mana"] and nl in FAST_MANA_CARDS:
+                    if not cfg["allow_fast_mana"] and nl in PERMANENT_FAST_MANA_12:
                         continue
                     if not cfg["allow_sol_ring"] and nl == "sol ring":
                         continue
-                    if not cfg["allow_tutors"] and nl in NO_TUTORS_CARDS:
-                        continue
-                    if bracket <= 3 and nl in CHEAP_TUTORS:
-                        continue
                     if not cfg["allow_combos"] and nl in DISALLOWED_LOW_BRACKET_COMBOS:
                         continue
-                    if bracket <= 3 and nl in {"thassa's oracle", "demonic consultation", "underworld breach", "lion's eye diamond"}:
+                    if not cfg["allow_mld"] and is_mass_land_denial_card(t_card):
+                        continue
+                    if cfg["max_game_changers"] == 0 and nl in GAME_CHANGERS_59:
                         continue
                     t_price = pool_prices.get(t_card["name"], get_card_price(conn, t_card["name"]))
                     t_card["price"] = t_price
@@ -4522,17 +4790,15 @@ def build_deck(
                 nl = s_name.lower()
                 if nl in deck_cards or nl in commander_names_lower:
                     continue
-                if not cfg["allow_fast_mana"] and nl in FAST_MANA_CARDS:
+                if not cfg["allow_fast_mana"] and nl in PERMANENT_FAST_MANA_12:
                     continue
                 if not cfg["allow_sol_ring"] and nl == "sol ring":
                     continue
-                if not cfg["allow_tutors"] and nl in NO_TUTORS_CARDS:
+                if not cfg["allow_combos"] and _gc_key(nl) in DISALLOWED_LOW_BRACKET_COMBOS:
                     continue
-                if bracket <= 3 and nl in CHEAP_TUTORS:
+                if not cfg["allow_mld"] and nl in MASS_LAND_DENIAL_CARDS:
                     continue
-                if not cfg["allow_combos"] and nl in DISALLOWED_LOW_BRACKET_COMBOS:
-                    continue
-                if bracket <= 3 and nl in {"thassa's oracle", "demonic consultation", "underworld breach", "lion's eye diamond"}:
+                if cfg["max_game_changers"] == 0 and _gc_key(nl) in GAME_CHANGERS_59:
                     continue
                 s_card = db.get_card_by_name(conn, s_name)
                 if not s_card or not s_card.get("commander_legal"):
@@ -4998,6 +5264,20 @@ def build_deck(
                     draw_eng_count += 1
                     current_nonlands += 1
 
+        # Legendary nonland density quota (Jodah / Sisay / Dihada / Shanid / Kethis / Reki: target >= 28 in the 99)
+        if "legendary_historic_matters" in detected_archetypes:
+            def _is_leg_nonland(card_obj: dict[str, Any]) -> bool:
+                tl_lc = (card_obj.get("type_line") or "").lower()
+                return "legendary" in tl_lc and "land" not in tl_lc
+
+            leg_count = sum(1 for c in deck_cards.values() if _is_leg_nonland(c))
+            for score, card, roles in scored_candidates:
+                if leg_count >= 28 or current_nonlands >= target_nonlands:
+                    break
+                if _is_leg_nonland(card) and add_card(card, "synergy"):
+                    leg_count += 1
+                    current_nonlands += 1
+
         # Aura subtype density (Bruna / Light-Paws / Siona / Mazzy: target >= 14 constructive Aura cards)
         if "aura_voltron" in detected_archetypes:
             aura_count = sum(1 for c in deck_cards.values() if is_positive_aura(c))
@@ -5192,6 +5472,29 @@ def build_deck(
                     continue
                 if intents.get("is_planeswalker_theme") and "planeswalker" in repl.get("type_line", "").lower() and get_pw_count() >= max_pw_quota:
                     continue
+                repl_ck = _gc_key(repl["name"])
+                if not cfg["allow_mld"] and is_mass_land_denial_card(repl):
+                    continue
+                if not cfg["allow_combos"] and repl_ck in DISALLOWED_LOW_BRACKET_COMBOS:
+                    continue
+                if repl_ck in GAME_CHANGERS_59 and cfg["max_game_changers"] is not None:
+                    cur_gc_r = sum(1 for c_obj in commanders if _gc_key(c_obj.get("name") or "") in GAME_CHANGERS_59) + sum(
+                        1 for nm in deck_cards if _gc_key(nm) in GAME_CHANGERS_59
+                    )
+                    if cur_gc_r >= cfg["max_game_changers"]:
+                        continue
+                if repl_ck in PERMANENT_FAST_MANA_12 and cfg["max_fast_mana"] is not None:
+                    cur_pfm_r = sum(1 for c_obj in commanders if _gc_key(c_obj.get("name") or "") in PERMANENT_FAST_MANA_12) + sum(
+                        1 for nm in deck_cards if _gc_key(nm) in PERMANENT_FAST_MANA_12
+                    )
+                    if cur_pfm_r >= cfg["max_fast_mana"]:
+                        continue
+                if cfg["max_extra_turns"] is not None and is_extra_turn_card(repl):
+                    cur_et_r = sum(1 for c_obj in commanders if is_extra_turn_card(c_obj)) + sum(
+                        1 for c_obj in deck_cards.values() if is_extra_turn_card(c_obj)
+                    )
+                    if cur_et_r >= cfg["max_extra_turns"]:
+                        continue
                 repl_p = _effective_card_price(repl)
                 # Prefer removing priciest non-floor orphan/low-synergy cards first
                 removable: list[tuple[int, float, str, dict[str, Any]]] = []
@@ -5227,6 +5530,12 @@ def build_deck(
         target_lands = 100 - num_commanders - len(spells)
 
     remaining_land_budget = (budget_total_target - running_price - 0.60) if enforce_running_budget else None
+    pre_land_gc = sum(1 for c_obj in commanders if _gc_key(c_obj.get("name") or "") in GAME_CHANGERS_59) + sum(
+        1 for nm in deck_cards if _gc_key(nm) in GAME_CHANGERS_59
+    )
+    pre_land_pfm = sum(1 for c_obj in commanders if _gc_key(c_obj.get("name") or "") in PERMANENT_FAST_MANA_12) + sum(
+        1 for nm in deck_cards if _gc_key(nm) in PERMANENT_FAST_MANA_12
+    )
     lands = assemble_lands(
         conn=conn,
         allowed_colors=allowed_colors,
@@ -5237,7 +5546,9 @@ def build_deck(
         house_rules=house_rules_set,
         custom_bans=custom_bans_set,
         intents=intents,
-        remaining_budget=remaining_land_budget
+        remaining_budget=remaining_land_budget,
+        existing_gc_count=pre_land_gc,
+        existing_pfm_count=pre_land_pfm,
     )
     
     # Invariant Land Guarantee: Ensure lands length matches target_lands exactly
@@ -5400,6 +5711,20 @@ def build_deck(
 
     export_decklist = "\n".join(text_lines).strip()
 
+    all_deck_cards_for_audit = commanders + spells + lands
+    bracket_compliance = validate_deck_bracket(all_deck_cards_for_audit, bracket)
+    leg_nonlands_in_99 = sum(
+        1 for c in spells
+        if "legendary" in (c.get("type_line") or "").lower()
+        and "land" not in (c.get("type_line") or "").lower()
+    )
+    if "legendary_historic_matters" in detected_archetypes:
+        coherence_report["legendary_nonlands_in_99"] = leg_nonlands_in_99
+        if leg_nonlands_in_99 < 25:
+            coherence_report["legendary_density_note"] = (
+                f"Budget/color pool reached {leg_nonlands_in_99}/25 legendary nonlands in the 99."
+            )
+
     return {
         "commander": primary_commander,
         "commanders": commanders,
@@ -5407,8 +5732,10 @@ def build_deck(
         "bracket": {
             "tier": bracket,
             "name": cfg["name"],
+            "setup_turns": cfg["setup_turns"],
             "description": cfg["description"]
         },
+        "bracket_compliance": bracket_compliance,
         "budget": budget,
         "house_rules": sorted(house_rules_set),
         "custom_bans": sorted(custom_bans_set),

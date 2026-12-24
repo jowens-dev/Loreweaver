@@ -1,4 +1,4 @@
-import { isGameChanger, isMassLandDenial, isTutor, isExtraTurn } from './cfpRules.js';
+import { isGameChanger, isPermanentFastMana, isMassLandDenial, isTutor, isExtraTurn } from './cfpRules.js';
 
 const MECHANICAL_THEMES = {
   "Group Slug / Bleed": [/each opponent loses/i, /damage to each opponent/i, /each player loses/i, /lost life this turn/i, /deals? \d+ damage to each/i, /attacks, each opponent loses/i, /becomes tapped, each opponent/i],
@@ -231,12 +231,13 @@ export function calculateFlavorProfile(deckNames, db) {
   };
 }
 
-const FINISHER_REGEX = /win the game|loses the game|extra turn|additional combat phase|craterhoof behemoth|triumph of the hordes|overwhelming stampede|beastmaster ascension|akroma's will|torment of hailfire|insurrection|exquisite blood|thassa's oracle|laboratory maniac/i;
+const FINISHER_REGEX = /win the game|exquisite blood|sanguine bond|thassa's oracle|laboratory maniac|demonic consultation|underworld breach|isochron scepter|dramatic reversal|kiki-jiki, mirror breaker|heliod, sun-crowned|walking ballista/i;
 
 export function analyzeIntentionalExperience(deckNames, db, targetIX, targetBracket) {
   const alerts = [];
   
   const gameChangersFound = [];
+  const permanentFastManaFound = [];
   const landDenialFound = [];
   const tutorsFound = [];
   const extraTurnsFound = [];
@@ -249,6 +250,9 @@ export function analyzeIntentionalExperience(deckNames, db, targetIX, targetBrac
     // Check CFP classifications
     if (isGameChanger(name)) {
       gameChangersFound.push(name);
+    }
+    if (isPermanentFastMana(name)) {
+      permanentFastManaFound.push(name);
     }
     if (cardInfo) {
       if (isMassLandDenial(cardInfo)) {
@@ -270,20 +274,28 @@ export function analyzeIntentionalExperience(deckNames, db, targetIX, targetBrac
     }
   }
 
-  // Bracket 1: Exhibition
+  // Dec 14, 2026 Commander Brackets Beta Update (tutor-count gates removed Oct 2025)
+  // Bracket 1: Exhibition (~9 setup turns)
   if (targetBracket === 1) {
     if (gameChangersFound.length > 0) {
       alerts.push({
         type: "warning",
         title: "Bracket Mismatch (Exhibition)",
-        message: `Exhibition decks cannot run Game Changers. Found: ${gameChangersFound.join(", ")}.`
+        message: `Exhibition decks cannot run Game Changers (0 allowed). Found: ${gameChangersFound.join(", ")}.`
+      });
+    }
+    if (permanentFastManaFound.length > 0) {
+      alerts.push({
+        type: "warning",
+        title: "Bracket Mismatch (Exhibition)",
+        message: `Exhibition decks cannot run Permanent Fast Mana (0 allowed). Found: ${permanentFastManaFound.join(", ")}.`
       });
     }
     if (finisherCount > 0) {
       alerts.push({
         type: "warning",
         title: "Bracket Mismatch (Exhibition)",
-        message: "Exhibition decks cannot run intentional combos or heavy game-ending finishers."
+        message: "Exhibition decks cannot run intentional 2-card combos."
       });
     }
     if (landDenialFound.length > 0) {
@@ -293,90 +305,114 @@ export function analyzeIntentionalExperience(deckNames, db, targetIX, targetBrac
         message: `Exhibition decks cannot run mass land denial. Found: ${landDenialFound.join(", ")}.`
       });
     }
-    if (extraTurnsFound.length > 0) {
+    if (extraTurnsFound.length > 1) {
       alerts.push({
         type: "warning",
         title: "Bracket Mismatch (Exhibition)",
-        message: `Exhibition decks cannot run extra-turn cards. Found: ${extraTurnsFound.join(", ")}.`
-      });
-    }
-    if (tutorsFound.length > 2) {
-      alerts.push({
-        type: "warning",
-        title: "Bracket Mismatch (Exhibition)",
-        message: `Tutors are too dense (${tutorsFound.length} found). Exhibition decks require sparse tutors (max 2).`
+        message: `Exhibition decks allow at most 1 extra-turn card (no recursion). Found: ${extraTurnsFound.length} (${extraTurnsFound.join(", ")}).`
       });
     }
   }
 
-  // Bracket 2: Core (Precon level)
+  // Bracket 2: Battlecruiser (~8 setup turns)
   else if (targetBracket === 2) {
     if (gameChangersFound.length > 0) {
       alerts.push({
         type: "warning",
-        title: "Bracket Mismatch (Core)",
-        message: `Core/Precon decks cannot run Game Changers. Found: ${gameChangersFound.join(", ")}.`
+        title: "Bracket Mismatch (Battlecruiser)",
+        message: `Battlecruiser decks cannot run Game Changers (0 allowed). Found: ${gameChangersFound.join(", ")}.`
+      });
+    }
+    if (permanentFastManaFound.length > 0) {
+      alerts.push({
+        type: "warning",
+        title: "Bracket Mismatch (Battlecruiser)",
+        message: `Battlecruiser decks cannot run Permanent Fast Mana (0 allowed). Found: ${permanentFastManaFound.join(", ")}.`
       });
     }
     if (finisherCount > 0) {
       alerts.push({
         type: "warning",
-        title: "Bracket Mismatch (Core)",
-        message: "Core/Precon decks cannot run intentional two-card combos or cheap loop finishers."
+        title: "Bracket Mismatch (Battlecruiser)",
+        message: "Battlecruiser decks cannot run intentional two-card combos."
       });
     }
     if (landDenialFound.length > 0) {
       alerts.push({
         type: "warning",
-        title: "Bracket Mismatch (Core)",
-        message: `Core/Precon decks cannot run mass land denial. Found: ${landDenialFound.join(", ")}.`
+        title: "Bracket Mismatch (Battlecruiser)",
+        message: `Battlecruiser decks cannot run mass land denial. Found: ${landDenialFound.join(", ")}.`
       });
     }
     if (extraTurnsFound.length > 1) {
       alerts.push({
         type: "warning",
-        title: "Bracket Mismatch (Core)",
-        message: `Extra-turn spells should only appear in low quantities (max 1). Found: ${extraTurnsFound.join(", ")}.`
-      });
-    }
-    if (tutorsFound.length > 2) {
-      alerts.push({
-        type: "warning",
-        title: "Bracket Mismatch (Core)",
-        message: `Tutors should be sparse (max 2). Found: ${tutorsFound.length} tutors.`
+        title: "Bracket Mismatch (Battlecruiser)",
+        message: `Battlecruiser decks allow at most 1 extra-turn card (no recursion). Found: ${extraTurnsFound.length} (${extraTurnsFound.join(", ")}).`
       });
     }
   }
 
-  // Bracket 3: Upgraded
+  // Bracket 3: Clash (~7 setup turns)
   else if (targetBracket === 3) {
     if (gameChangersFound.length > 3) {
       alerts.push({
         type: "warning",
-        title: "Bracket Mismatch (Upgraded)",
-        message: `Upgraded decks can run a max of 3 Game Changers. You have ${gameChangersFound.length}: ${gameChangersFound.join(", ")}.`
+        title: "Bracket Mismatch (Clash)",
+        message: `Clash decks can run a max of 3 Game Changers. Found ${gameChangersFound.length}: ${gameChangersFound.join(", ")}.`
+      });
+    }
+    if (permanentFastManaFound.length > 0) {
+      alerts.push({
+        type: "warning",
+        title: "Bracket Mismatch (Clash)",
+        message: `Clash decks allow ZERO Permanent Fast Mana. Found: ${permanentFastManaFound.join(", ")}.`
       });
     }
     if (landDenialFound.length > 0) {
       alerts.push({
         type: "warning",
-        title: "Bracket Mismatch (Upgraded)",
-        message: `Upgraded decks cannot run mass land denial. Found: ${landDenialFound.join(", ")}.`
+        title: "Bracket Mismatch (Clash)",
+        message: `Clash decks cannot run mass land denial. Found: ${landDenialFound.join(", ")}.`
       });
     }
-    if (extraTurnsFound.length > 2) {
+    if (extraTurnsFound.length > 1) {
       alerts.push({
         type: "warning",
-        title: "Bracket Mismatch (Upgraded)",
-        message: `Extra-turn spells should only appear in low quantities (max 2). Found: ${extraTurnsFound.join(", ")}.`
+        title: "Bracket Mismatch (Clash)",
+        message: `Clash decks allow at most 1 extra-turn card (no recursion). Found: ${extraTurnsFound.length} (${extraTurnsFound.join(", ")}).`
       });
     }
-    const hasCheapCombo = gameChangersFound.includes("thassa's oracle");
-    if (hasCheapCombo) {
+    if (finisherCount > 0) {
       alerts.push({
         type: "info",
-        title: "Combo Advisory (Upgraded)",
-        message: "Advisory: Early-game two-card infinite combos are discouraged in Upgraded (Bracket 3)."
+        title: "Combo Advisory (Clash)",
+        message: "Advisory: 2-card infinite combos are not allowed at any point in Clash (Bracket 3)."
+      });
+    }
+  }
+
+  // Bracket 4: High-Power (~5 setup turns)
+  else if (targetBracket === 4) {
+    if (gameChangersFound.length > 6) {
+      alerts.push({
+        type: "warning",
+        title: "Bracket Mismatch (High-Power)",
+        message: `High-Power decks can run a max of 6 Game Changers. Found ${gameChangersFound.length}: ${gameChangersFound.join(", ")}.`
+      });
+    }
+    if (permanentFastManaFound.length > 3) {
+      alerts.push({
+        type: "warning",
+        title: "Bracket Mismatch (High-Power)",
+        message: `High-Power decks can run a max of 3 Permanent Fast Mana cards. Found ${permanentFastManaFound.length}: ${permanentFastManaFound.join(", ")}.`
+      });
+    }
+    if (landDenialFound.length > 0) {
+      alerts.push({
+        type: "warning",
+        title: "Bracket Mismatch (High-Power)",
+        message: `High-Power decks cannot run mass land denial. Found: ${landDenialFound.join(", ")}.`
       });
     }
   }
@@ -393,6 +429,7 @@ export function analyzeIntentionalExperience(deckNames, db, targetIX, targetBrac
   return {
     alerts,
     gameChangersFound,
+    permanentFastManaFound,
     landDenialFound,
     tutorsFound,
     extraTurnsFound,

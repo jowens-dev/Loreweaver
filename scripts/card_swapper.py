@@ -36,43 +36,24 @@ except ImportError:
     )
     from synergy_engine import evaluate_candidate_in_deck
 
-# Format-banned cards in Commander (WotC / Commander Rules Committee banlist)
+# Format-banned cards in Commander (Dec 14, 2026: Griselbrand & Sylvan Primordial unbanned as Game Changers)
 FORMAT_BANNED_CARDS: set[str] = {
     "mana crypt", "jeweled lotus", "dockside extortionist", "nadu, winged wisdom",
     "hullbreacher", "lutri, the spellchaser", "flash", "golos, tireless pilgrim",
-    "leovold, emissary of trest", "griselbrand", "emrakul, the aeons torn",
+    "leovold, emissary of trest", "emrakul, the aeons torn",
     "trade secrets", "upheaval", "tinker", "black lotus", "mox pearl", "mox sapphire",
     "mox ruby", "mox jet", "mox emerald", "ancestral recall", "time walk", "time vault",
     "karakas", "tolarian academy", "channel", "fastbond", "paradox engine", "primeval titan",
-    "prophet of kruphix", "rofellos, llanowar emissary", "sundering titan", "sylvan primordial",
-    "worldfire", "yawgmoth's bargain", "limited resources", "biorhythm", "coalition victory",
-    "erayo, soratami ascendant", "braids, cabal minion", "panoptic mirror", "iona, shield of emeria"
+    "prophet of kruphix", "rofellos, llanowar emissary", "sundering titan",
+    "worldfire", "yawgmoth's bargain", "limited resources",
+    "erayo, soratami ascendant", "iona, shield of emeria"
 }
 
-# 2-card infinite combos disallowed in Brackets 1 and 2
-DISALLOWED_LOW_BRACKET_COMBOS: set[str] = {
-    "dual caster mage", "dualcaster mage", "twinflame", "heliod, sun-crowned",
-    "walking ballista", "thassa's oracle", "demonic consultation", "underworld breach",
-    "kiki-jiki, mirror breaker", "zealous conscripts", "exquisite blood", "sanguine bond",
-    "lion's eye diamond"
-}
+# 2-card infinite combos disallowed in Brackets 1–3 (single source of truth in deck_builder)
+DISALLOWED_LOW_BRACKET_COMBOS: set[str] = set(deck_builder.DISALLOWED_LOW_BRACKET_COMBOS)
 
-# High-power cEDH fast combo catalysts disallowed in Bracket 3
-BRACKET_3_EXCLUDED_COMBOS: set[str] = {
-    "thassa's oracle", "demonic consultation", "underworld breach", "lion's eye diamond"
-}
-
-# Fast mana rocks disallowed in Brackets 1, 2, and 3
-FAST_MANA_CARDS: set[str] = {
-    "mox diamond", "chrome mox", "lotus petal", "mox opal",
-    "mana vault", "grim monolith", "ancient tomb", "lion's eye diamond"
-}
-
-# Cheap unconditional tutors disallowed in Brackets 1, 2, and 3
-CHEAP_TUTORS: set[str] = {
-    "demonic tutor", "vampiric tutor", "imperial seal", "worldly tutor",
-    "mystical tutor", "enlightened tutor", "gamble", "personal tutor"
-}
+# Permanent Fast Mana (12 cards, Dec 14, 2026 — Sol Ring excluded) disallowed in Brackets 1, 2, and 3
+FAST_MANA_CARDS: set[str] = set(deck_builder.PERMANENT_FAST_MANA_12)
 
 BASIC_LAND_NAMES: set[str] = {
     "plains", "island", "swamp", "mountain", "forest", "wastes",
@@ -405,6 +386,26 @@ def get_swap_candidates(
                             candidates_raw.append(c)
 
     # 4. Filter Candidates & Score
+    # Pre-count existing GC / Permanent Fast Mana / Extra-Turn cards (commanders + retained deck cards)
+    b_cfg = deck_builder.BRACKET_CONFIGS[bracket]
+    existing_gc = sum(1 for c in commanders if deck_builder._gc_key(c.get("name") or "") in deck_builder.GAME_CHANGERS_59)
+    existing_pfm = sum(1 for c in commanders if deck_builder._gc_key(c.get("name") or "") in deck_builder.PERMANENT_FAST_MANA_12)
+    existing_et = sum(1 for c in commanders if deck_builder.is_extra_turn_card(c))
+    replaced_lower = (replaced_card["name_lower"] if replaced_card else (card_name or "").strip().lower())
+    cmd_lowers = {c["name_lower"] for c in commanders}
+    for ex_nm in exclude_set:
+        if ex_nm == replaced_lower or ex_nm in cmd_lowers:
+            continue
+        ex_key = deck_builder._gc_key(ex_nm)
+        if ex_key in deck_builder.GAME_CHANGERS_59:
+            existing_gc += 1
+        if ex_key in deck_builder.PERMANENT_FAST_MANA_12:
+            existing_pfm += 1
+        if b_cfg["max_extra_turns"] is not None:
+            ex_row = db.get_card_by_name(conn, ex_nm)
+            if ex_row and deck_builder.is_extra_turn_card(ex_row):
+                existing_et += 1
+
     scored: list[tuple[float, dict[str, Any]]] = []
     seen_names: set[str] = set()
 
@@ -439,20 +440,29 @@ def get_swap_candidates(
         if nl in FORMAT_BANNED_CARDS or not card.get("commander_legal"):
             continue
 
-        # Bracket Restrictions
+        # Bracket Restrictions (Dec 14, 2026: no tutor-count gate; MLD barred B1-B4; PFM barred B1-B3; 2-card combos barred B1-B3; GC/PFM/ET caps enforced)
+        ck = deck_builder._gc_key(card["name"])
+        if bracket <= 4 and deck_builder.is_mass_land_denial_card(card):
+            continue
+
         if bracket <= 3:
-            if nl in FAST_MANA_CARDS:
+            if ck in FAST_MANA_CARDS:
                 continue
-            if nl in BRACKET_3_EXCLUDED_COMBOS:
+            if ck in DISALLOWED_LOW_BRACKET_COMBOS:
                 continue
 
         if bracket <= 2:
-            if nl in CHEAP_TUTORS:
+            if ck in deck_builder.GAME_CHANGERS_59:
                 continue
-            if nl in DISALLOWED_LOW_BRACKET_COMBOS:
+            if bracket == 1 and ck == "sol ring":
                 continue
-            if bracket == 1 and nl == "sol ring":
-                continue
+
+        if b_cfg["max_game_changers"] is not None and ck in deck_builder.GAME_CHANGERS_59 and existing_gc >= b_cfg["max_game_changers"]:
+            continue
+        if b_cfg["max_fast_mana"] is not None and ck in deck_builder.PERMANENT_FAST_MANA_12 and existing_pfm >= b_cfg["max_fast_mana"]:
+            continue
+        if b_cfg["max_extra_turns"] is not None and deck_builder.is_extra_turn_card(card) and existing_et >= b_cfg["max_extra_turns"]:
+            continue
 
         # Color Identity Invariant Check
         card_colors = set(card.get("color_identity", []))

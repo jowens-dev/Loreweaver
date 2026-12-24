@@ -31,38 +31,38 @@ const getApiBaseUrl = () => {
 const BRACKET_DEFINITIONS = [
   {
     tier: 1,
-    name: 'Exhibition / Narrative',
-    badge: 'Jank & Art Tribal',
+    name: 'Exhibition',
+    badge: '~9 Setup Turns',
     color: '#8b5cf6',
-    desc: 'Narrative or tribal focus. Low power, zero fast mana, zero tutors, and zero infinite combos.'
+    desc: 'Exhibition (~9 setup turns): 0 Game Changers, 0 Permanent Fast Mana, no 2-card combos, no mass land denial, extra-turn intent ≤1 (no recursion).'
   },
   {
     tier: 2,
-    name: 'Core Casual',
-    badge: 'Upgraded Precon',
+    name: 'Battlecruiser',
+    badge: '~8 Setup Turns',
     color: '#3b82f6',
-    desc: 'Fair, board-centric Magic. Standard ramp (Sol Ring, Signets, Cultivate). No 2-card infinites or cheap tutors.'
+    desc: 'Battlecruiser (~8 setup turns): 0 Game Changers, 0 Permanent Fast Mana, no 2-card combos, no mass land denial, extra-turn intent ≤1 (no recursion).'
   },
   {
     tier: 3,
-    name: 'Optimized Casual',
-    badge: 'Focused FNM',
+    name: 'Clash',
+    badge: '~7 Setup Turns',
     color: '#10b981',
-    desc: 'High synergy, focused win conditions, resilient mana base, responsive interaction, and multi-card combos.'
+    desc: 'Clash (~7 setup turns): ≤3 Game Changers, ZERO Permanent Fast Mana, no 2-card combos at any point, no mass land denial, extra-turn intent ≤1 (no recursion).'
   },
   {
     tier: 4,
-    name: 'High-Power Unrestricted',
-    badge: 'Fringe cEDH / Max Power',
+    name: 'High-Power',
+    badge: '~5 Setup Turns',
     color: '#f59e0b',
-    desc: 'Maximum power casual / fringe cEDH. Explosive fast mana, unrestricted combos, and top tutors without being locked into tournament cEDH meta staples.'
+    desc: 'High-Power (~5 setup turns): ≤6 Game Changers, ≤3 Permanent Fast Mana, combos & extra turns allowed, NO mass land denial.'
   },
   {
     tier: 5,
-    name: 'Competitive EDH (cEDH Meta)',
-    badge: 'Tournament cEDH',
+    name: 'Unlimited',
+    badge: 'No Restrictions',
     color: '#ef4444',
-    desc: 'The tournament cEDH metagame. Razor-thin curve, full fast mana suite, free counterspells, and compact tournament-winning combo lines.'
+    desc: 'Unlimited: no bracket restrictions (old Bracket 4 + cEDH merged).'
   }
 ];
 
