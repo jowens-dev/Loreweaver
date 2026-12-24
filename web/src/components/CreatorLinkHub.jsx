@@ -21,6 +21,7 @@ import {
 import { getManaPoolMassEntryUrl } from '../utils/deckExport';
 import { safeCopyToClipboard } from '../utils/clipboard';
 import { VIDEO_DECKS } from '../data/videoDecksData';
+import { getFeaturedDeck, getNewYorkDateString } from '../utils/featuredDeck';
 
 export default function CreatorLinkHub({ onOpenDeck, onGoToBuilder }) {
   const [copiedId, setCopiedId] = useState(null);
@@ -29,7 +30,8 @@ export default function CreatorLinkHub({ onOpenDeck, onGoToBuilder }) {
   const [toastMessage, setToastMessage] = useState(null);
   const [selectedFilter, setSelectedFilter] = useState('all');
 
-  const featuredDeck = VIDEO_DECKS[0]; // Latest featured episode deck (VIDEO_DECKS[0])
+  const todayNY = getNewYorkDateString();
+  const featuredDeck = getFeaturedDeck(VIDEO_DECKS); // Auto-flips on releaseDate in America/New_York
 
   const toastTimerRef = useRef(null);
   const buyTimerRef = useRef(null);
@@ -478,7 +480,7 @@ export default function CreatorLinkHub({ onOpenDeck, onGoToBuilder }) {
             color: '#94a3b8',
             marginTop: '-4px'
           }}>
-            Affiliate link — proceeds go to keeping the app free, at zero extra cost to you
+            Affiliate link — affiliate proceeds go to keeping the app free, at zero extra cost to you
           </div>
 
           {/* Export Buttons Row: Moxfield & Archidekt */}
@@ -748,6 +750,31 @@ export default function CreatorLinkHub({ onOpenDeck, onGoToBuilder }) {
                   <span style={{ fontWeight: 'bold', fontSize: '0.92rem', color: '#ffffff' }}>
                     {deck.commander}
                   </span>
+                  {deck.releaseDateLabel && (
+                    <span style={{
+                      fontSize: '0.66rem',
+                      padding: '2px 6px',
+                      borderRadius: '8px',
+                      background: deck.releaseDate > todayNY
+                        ? 'rgba(245, 158, 11, 0.16)'
+                        : deck.id === featuredDeck?.id
+                          ? 'rgba(16, 185, 129, 0.18)'
+                          : 'rgba(192, 132, 252, 0.15)',
+                      color: deck.releaseDate > todayNY
+                        ? '#fbbf24'
+                        : deck.id === featuredDeck?.id
+                          ? '#34d399'
+                          : '#c084fc',
+                      fontWeight: '600',
+                      flexShrink: 0
+                    }}>
+                      {deck.releaseDate > todayNY
+                        ? `Releases ${deck.releaseDateLabel}`
+                        : deck.id === featuredDeck?.id
+                          ? `Featured • ${deck.releaseDateLabel}`
+                          : deck.releaseDateLabel}
+                    </span>
+                  )}
                   <span style={{
                     fontSize: '0.68rem',
                     padding: '2px 6px',
@@ -761,8 +788,13 @@ export default function CreatorLinkHub({ onOpenDeck, onGoToBuilder }) {
                   </span>
                 </div>
                 <div style={{ fontSize: '0.78rem', color: '#bb8fdf' }}>
-                  {deck.title} • {deck.bracketLabel}
+                  {deck.episode ? `${deck.episode} • ` : ''}{deck.title} • {deck.bracketLabel}
                 </div>
+                {deck.manapoolButtonLabel && (
+                  <div style={{ fontSize: '0.71rem', color: '#7dd3fc', marginTop: '2px' }}>
+                    {deck.manapoolButtonLabel}
+                  </div>
+                )}
               </div>
 
               {/* Actions */}
@@ -803,7 +835,7 @@ export default function CreatorLinkHub({ onOpenDeck, onGoToBuilder }) {
                     alignItems: 'center',
                     gap: '4px'
                   }}
-                  title="Buy 100 cards on Mana Pool (affiliate link — proceeds go to keeping the app free, at zero extra cost)"
+                  title="Buy 100 cards on Mana Pool (affiliate link — affiliate proceeds go to keeping the app free, at zero extra cost to you)"
                 >
                   <ShoppingCart size={13} />
                   <span>Buy</span>

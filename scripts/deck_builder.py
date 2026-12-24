@@ -41,6 +41,8 @@ try:
         is_cmd_damage_death_commander,
         is_copy_clone_commander,
         is_experience_commander,
+        is_kicker_card,
+        is_kicker_payoff_commander,
         is_legendary_historic_commander,
         is_positive_aura,
         is_saboteur_commander,
@@ -76,6 +78,8 @@ except ImportError:
         is_cmd_damage_death_commander,
         is_copy_clone_commander,
         is_experience_commander,
+        is_kicker_card,
+        is_kicker_payoff_commander,
         is_legendary_historic_commander,
         is_positive_aura,
         is_saboteur_commander,
@@ -2258,6 +2262,40 @@ ARCHETYPE_PAYOFF_STAPLES: dict[str, list[str]] = {
         "General's Enforcer",
         "Skrelv, Defector Mite",
     ],
+    "kicked_spell_cast": [
+        "Rumbling Aftershocks",
+        "Vine Gecko",
+        "Elfhame Druid",
+        "Bloodstone Goblin",
+        "Coralhelm Chronicler",
+        "Lullmage's Familiar",
+        "Merfolk Falconer",
+        "Risen Riptide",
+        "Volshe Tideturner",
+        "Roost of Drakes",
+        "Everflowing Chalice",
+        "Skyclave Relic",
+        "Vastwood Surge",
+        "Grow from the Ashes",
+        "Primal Growth",
+        "Burst Lightning",
+        "Fight with Fire",
+        "Comet Storm",
+        "Molten Disaster",
+        "Cinderclasm",
+        "Inscription of Abundance",
+        "Inscription of Insight",
+        "Rite of Replication",
+        "Maddening Cacophony",
+        "Into the Roil",
+        "Blink of an Eye",
+        "Wolfbriar Elemental",
+        "Joraga Warcaller",
+        "Strength of the Tajuru",
+        "Vines of Vastwood",
+        "Saproling Migration",
+        "Hunting Wilds",
+    ],
 }
 
 # Dedicated tap-ping / deathtouch / untap staples injected ONLY for tap-ping targeted-death commanders
@@ -2333,6 +2371,7 @@ ARCHETYPE_FLOOR_MIN: dict[str, int] = {
     "aura_voltron": 5,
     "experience_counters": 4,
     "legendary_historic_matters": 5,
+    "kicked_spell_cast": 6,
 }
 
 # Thin-pool floor overrides applied at ultra_budget ($2.50/card cap) so floors remain achievable
@@ -2342,12 +2381,14 @@ ARCHETYPE_FLOOR_MIN_UB: dict[str, int] = {
     "spell_redirect_search": 3,
     "hellbent_madness": 3,
     "legendary_historic_matters": 3,
+    "kicked_spell_cast": 6,
 }
 
 # Deterministic iteration order so core primary engines always secure floor slots first
 ARCHETYPE_PRIORITY: list[str] = [
     "spell_redirect_search",
     "commander_damage_death",
+    "kicked_spell_cast",
     "legendary_historic_matters",
     "draw_punish_wheels",
     "defender",
@@ -2598,6 +2639,9 @@ def detect_commander_archetypes(
 
     if is_legendary_historic_commander(cmd_vec):
         archetypes.add("legendary_historic_matters")
+
+    if is_kicker_payoff_commander(cmd_vec):
+        archetypes.add("kicked_spell_cast")
 
     # --- Part 1: map remaining specific ontology events to real build-around archetypes ---
     non_innate_p = set(cmd_vec.produces.keys()) - cmd_vec.innate_produces
@@ -3000,6 +3044,14 @@ def score_synergy(
             matched_archetype = True
         elif cmd_wants_hist and ("artifact" in type_line or "saga" in type_line) and "land" not in type_line:
             score += 20.0
+            matched_archetype = True
+    if "kicked_spell_cast" in arch_set:
+        if "payoff_on_kicker" in cand_vec.tags:
+            score += 45.0
+            matched_archetype = True
+        elif "kicker_producer" in cand_vec.tags:
+            is_multi = cand_vec.produces.get("kicked_spell_cast", 0.0) >= 1.6
+            score += 46.0 if is_multi else 42.0
             matched_archetype = True
 
     # 11. Artifacts / Equipment / Voltron (split Equipment vs Artifact; bare type-line gets tiebreaker only, NEVER matched_archetype/+15)
@@ -3746,6 +3798,27 @@ def query_targeted_synergy_candidates(
             ORDER BY edhrec_rank ASC LIMIT 120
         """
         cursor.execute(sql_leg, legal_ids)
+        targeted.extend([db.parse_card_row(r) for r in cursor.fetchall()])
+
+    if "kicked_spell_cast" in archetypes:
+        sql_kick = f"""
+            SELECT id, name, name_lower, mana_cost, cmc, type_line, types,
+                   subtypes, colors, color_identity, oracle_text, flavor_text,
+                   set_code, set_type, layout, reprint, keywords, image_url, edhrec_rank,
+                   is_commander, commander_legal
+            FROM cards
+            WHERE color_identity IN ({placeholders})
+              AND commander_legal = 1
+              AND (
+                lower(keywords) LIKE '%kicker%'
+                OR lower(oracle_text) LIKE '%kicked spell%'
+                OR lower(oracle_text) LIKE '%if that spell was kicked%'
+                OR lower(oracle_text) LIKE '%card with a kicker cost%'
+                OR lower(oracle_text) LIKE '%have %kicker%'
+              )
+            ORDER BY (edhrec_rank IS NULL), edhrec_rank ASC LIMIT 140
+        """
+        cursor.execute(sql_kick, legal_ids)
         targeted.extend([db.parse_card_row(r) for r in cursor.fetchall()])
 
     if "copy_clone_effects" in archetypes:
@@ -5264,6 +5337,17 @@ def build_deck(
                     draw_eng_count += 1
                     current_nonlands += 1
 
+        # Kicker / Multikicker spell density quota (Hallar / Verazol: target 15–25 kicker spells in the 99, aiming at 20)
+        if "kicked_spell_cast" in detected_archetypes:
+            kicker_count = sum(1 for c in deck_cards.values() if is_kicker_card(c))
+            for score, card, roles in scored_candidates:
+                if kicker_count >= 20 or current_nonlands >= target_nonlands:
+                    break
+                if is_kicker_card(card) and add_card(card, "synergy"):
+                    floor_card_names.add(card["name"].lower())
+                    kicker_count += 1
+                    current_nonlands += 1
+
         # Legendary nonland density quota (Jodah / Sisay / Dihada / Shanid / Kethis / Reki: target >= 28 in the 99)
         if "legendary_historic_matters" in detected_archetypes:
             def _is_leg_nonland(card_obj: dict[str, Any]) -> bool:
@@ -5724,6 +5808,16 @@ def build_deck(
             coherence_report["legendary_density_note"] = (
                 f"Budget/color pool reached {leg_nonlands_in_99}/25 legendary nonlands in the 99."
             )
+
+    if "kicked_spell_cast" in detected_archetypes:
+        kicker_in_99 = sum(1 for c in spells if is_kicker_card(c))
+        coherence_report["kicker_spells_in_99"] = kicker_in_99
+        if not cfg["cedh_meta"]:
+            coherence_report["kicker_target_range"] = [15, 25]
+            if kicker_in_99 < 15:
+                coherence_report["kicker_density_note"] = (
+                    f"Budget/color pool reached {kicker_in_99}/15 kicker spells in the 99."
+                )
 
     return {
         "commander": primary_commander,

@@ -2,6 +2,7 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import { VIDEO_DECKS } from '../data/videoDecksData';
+import { getFeaturedDeck, getNewYorkDateString } from '../utils/featuredDeck';
 import CreatorLinkHub from '../components/CreatorLinkHub';
 import DeckArchitect from '../DeckArchitect';
 import { safeCopyToClipboard } from '../utils/clipboard';
@@ -32,11 +33,14 @@ function parseDeckQuantities(text) {
 describe('CreatorLinkHub & VIDEO_DECKS Ep. 003 Axelrod spotlight', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-24T15:00:00Z')); // 10:00 AM EST Dec 24, 2026
     vi.spyOn(window, 'open').mockImplementation(() => null);
   });
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -213,14 +217,60 @@ describe('CreatorLinkHub & VIDEO_DECKS Ep. 003 Axelrod spotlight', () => {
       })
     );
 
-    // Budget (<$100) filter pill keeps Axelrod/Akuta/Mishra/Belbe/Zada and hides Moderate Budget decks
+    // Budget (<$100) filter pill keeps Ep.001-003 + Ep.004-006 + Ep.008-010 + Belbe/Zada (11 decks) and hides Moderate Budget decks
     fireEvent.click(screen.getByRole('button', { name: 'Budget (<$100)' }));
-    expect(screen.getByText('5 Decks')).toBeTruthy();
+    expect(screen.getByText('11 Decks')).toBeTruthy();
     expect(screen.getAllByText('Axelrod Gunnarson').length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText('Akuta, Born of Ash').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('Mishra, Artificer Prodigy').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Iname as One').length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText('Esika, God of the Tree')).toBeNull();
     expect(screen.queryByText('Talion, the Kindly Lord')).toBeNull();
+  });
+
+  it('auto-flips featured deck at America/New_York midnight and validates Ep.004-010 backlog metadata', () => {
+    expect(VIDEO_DECKS.length).toBe(14);
+    const prerecorded = [
+      ['bad-commander-rehab-ep004-belbe', '2026-12-25', 'Dec 25, 2026', '$37.85', '$26.32'],
+      ['bad-commander-rehab-ep005-iname-as-one', '2026-12-26', 'Dec 26, 2026', '$32.64', '$24.42'],
+      ['bad-commander-rehab-ep006-kiyomaro', '2026-12-27', 'Dec 27, 2026', '$35.18', '$28.70'],
+      ['bad-commander-rehab-ep008-soramaro', '2026-12-29', 'Dec 29, 2026', '$42.85', '$33.55'],
+      ['bad-commander-rehab-ep009-tymaret', '2026-12-30', 'Dec 30, 2026', '$36.35', '$28.95'],
+      ['bad-commander-rehab-ep010-sekki', '2026-12-31', 'Dec 31, 2026', '$32.24', '$25.00'],
+    ];
+
+    for (const [id, rdate, rlabel, mkt, mp] of prerecorded) {
+      const deck = VIDEO_DECKS.find((d) => d.id === id);
+      expect(deck).toBeTruthy();
+      expect(deck.releaseDate).toBe(rdate);
+      expect(deck.releaseDateLabel).toBe(rlabel);
+      expect(deck.bracket).toBe(2);
+      expect(deck.params.budget).toBe('ultra_budget');
+      expect(deck.params.house_rules).toEqual(['no_combos']);
+      expect(deck.budgetLabel).toContain(mkt);
+      expect(deck.manapoolButtonLabel).toContain(mp);
+      expect(deck.manapoolButtonLabel.toLowerCase()).toContain('before shipping/tax');
+      expect(deck.desc).toContain('market at time of recording (Dec 24, 2026)');
+      expect(deck.desc.toLowerCase()).toContain('affiliate proceeds go to keeping the app free, at zero extra cost to you');
+      expect(deck.desc).not.toContain('%');
+      for (const k of ['manapoolExport', 'moxfieldExport', 'archidektExport', 'decklistText']) {
+        expect(parseDeckQuantities(deck[k]).total).toBe(100);
+      }
+    }
+    // Ep. 007 is explicitly held until Muse re-verifies
+    expect(VIDEO_DECKS.some((d) => /ep007/i.test(d.id))).toBe(false);
+
+    // Timezone rollover checks (EST = UTC-5 in December)
+    expect(getNewYorkDateString(new Date('2026-12-25T04:59:59Z'))).toBe('2026-12-24');
+    expect(getFeaturedDeck(VIDEO_DECKS, new Date('2026-12-25T04:59:59Z')).id).toBe('bad-commander-rehab-ep003-axelrod');
+    expect(getNewYorkDateString(new Date('2026-12-25T05:00:00Z'))).toBe('2026-12-25');
+    expect(getFeaturedDeck(VIDEO_DECKS, new Date('2026-12-25T05:00:00Z')).id).toBe('bad-commander-rehab-ep004-belbe');
+    expect(getFeaturedDeck(VIDEO_DECKS, new Date('2026-12-26T05:00:00Z')).id).toBe('bad-commander-rehab-ep005-iname-as-one');
+    expect(getFeaturedDeck(VIDEO_DECKS, new Date('2026-12-27T05:00:00Z')).id).toBe('bad-commander-rehab-ep006-kiyomaro');
+    expect(getFeaturedDeck(VIDEO_DECKS, new Date('2026-12-28T17:00:00Z')).id).toBe('bad-commander-rehab-ep006-kiyomaro');
+    expect(getFeaturedDeck(VIDEO_DECKS, new Date('2026-12-29T05:00:00Z')).id).toBe('bad-commander-rehab-ep008-soramaro');
+    expect(getFeaturedDeck(VIDEO_DECKS, new Date('2026-12-30T05:00:00Z')).id).toBe('bad-commander-rehab-ep009-tymaret');
+    expect(getFeaturedDeck(VIDEO_DECKS, new Date('2026-12-31T05:00:00Z')).id).toBe('bad-commander-rehab-ep010-sekki');
   });
 
   it('resets stale house_rules when DeckArchitect receives a subsequent deck without house_rules', async () => {

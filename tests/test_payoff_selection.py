@@ -954,7 +954,7 @@ def test_topdeck_saboteur_and_archetype_coverage():
     """Verify topdeck_library_manip and combat_damage_to_player (saboteur) ontology events,
     strict near-miss exclusions, thin ultra_budget floor sizing, and archetype floor expansion.
     """
-    assert len(synergy_engine.ONTOLOGY_EVENTS) == 51
+    assert len(synergy_engine.ONTOLOGY_EVENTS) == 52
     assert "topdeck_library_manip" in synergy_engine.ONTOLOGY_EVENTS
     assert "combat_damage_to_player" in synergy_engine.ONTOLOGY_EVENTS
 
@@ -1549,5 +1549,87 @@ def test_legendary_historic_and_dec14_brackets():
                 parsed.extend([row] * int(qty_s))
             res = deck_builder.validate_deck_bracket(parsed, vd["bracket"])
             assert res["compliant"] is True, f"{vd['id']} failed B{vd['bracket']}: {res['violations']}"
+    finally:
+        conn.close()
+
+
+def test_kicked_spell_cast_event_and_density_floor():
+    """Verify kicked_spell_cast distinguishes kicker producers, payoffs, self-kicker, and hate cards."""
+    conn = db.get_connection()
+    try:
+        hallar_row = db.get_card_by_name(conn, "Hallar, the Firefletcher")
+        hallar_vec = synergy_engine.compile_card_vector(hallar_row)
+        assert synergy_engine.is_kicker_payoff_commander(hallar_vec) is True
+        assert "payoff_on_kicker" in hallar_vec.tags
+        assert "kicker_producer" not in hallar_vec.tags
+        assert "spell_cast_any" not in hallar_vec.consumes
+        assert hallar_vec.consumes.get("kicked_spell_cast", 0.0) >= 1.8
+        assert hallar_vec.consumes.get("counter_amplification", 0.0) <= 0.5
+        assert hallar_vec.consumes.get("proliferate", 0.0) <= 0.5
+        hallar_arch = deck_builder.detect_commander_archetypes(hallar_row, cmd_vec=hallar_vec)
+        assert "kicked_spell_cast" in hallar_arch
+
+        verazol_row = db.get_card_by_name(conn, "Verazol, the Split Current")
+        verazol_vec = synergy_engine.compile_card_vector(verazol_row)
+        assert synergy_engine.is_kicker_payoff_commander(verazol_vec) is True
+        assert "payoff_on_kicker" in verazol_vec.tags
+
+        # Self-kicker commanders are PRODUCERS, not kicked-cast payoff commanders
+        for self_cmdr in ("Josu Vess, Lich Knight", "Kangee, Aerie Keeper", "Slinn Voda, the Rising Deep"):
+            row = db.get_card_by_name(conn, self_cmdr)
+            vec = synergy_engine.compile_card_vector(row)
+            assert synergy_engine.is_kicker_card(row) is True
+            assert synergy_engine.is_kicker_payoff_commander(vec) is False
+            assert "kicker_producer" in vec.tags
+            assert "payoff_on_kicker" not in vec.tags
+
+        # Kicker granters (Wicker Picker) produce kicker opportunities without inflating castable kicker spell count
+        wp_row = db.get_card_by_name(conn, "Wicker Picker")
+        if wp_row:
+            wp_vec = synergy_engine.compile_card_vector(wp_row)
+            assert synergy_engine.is_kicker_card(wp_row) is False
+            assert "kicker_producer" in wp_vec.tags
+
+        # Opponent-kicker hate (Ertai's Trickery) must be neither producer nor payoff
+        ertai_row = db.get_card_by_name(conn, "Ertai's Trickery")
+        ertai_vec = synergy_engine.compile_card_vector(ertai_row)
+        assert synergy_engine.is_kicker_card(ertai_row) is False
+        assert "kicker_producer" not in ertai_vec.tags
+        assert "payoff_on_kicker" not in ertai_vec.tags
+        assert "kicked_spell_cast" not in ertai_vec.consumes
+
+        # Kicker producers and kicked-cast payoffs
+        for prod_nm in ("Everflowing Chalice", "Fight with Fire", "Vastwood Surge"):
+            r = db.get_card_by_name(conn, prod_nm)
+            v = synergy_engine.compile_card_vector(r)
+            assert synergy_engine.is_kicker_card(r) is True
+            assert v.produces.get("kicked_spell_cast", 0.0) >= 1.4
+        for pay_nm in ("Rumbling Aftershocks", "Bloodstone Goblin", "Vine Gecko", "Elfhame Druid"):
+            r = db.get_card_by_name(conn, pay_nm)
+            v = synergy_engine.compile_card_vector(r)
+            assert "payoff_on_kicker" in v.tags
+            assert v.consumes.get("kicked_spell_cast", 0.0) >= 1.5
+
+        # Live deck synthesis: Hallar ultra B2, Hallar budget B3, Verazol ultra B2
+        for cmdr, bud, br, max_p in (
+            ("Hallar, the Firefletcher", "ultra_budget", 2, 50.0),
+            ("Hallar, the Firefletcher", "budget", 3, 100.0),
+            ("Verazol, the Split Current", "ultra_budget", 2, 50.0),
+        ):
+            d = deck_builder.build_deck(
+                conn=conn,
+                commander_name=cmdr,
+                budget=bud,
+                bracket=br,
+                preferred_win_con="combat",
+                house_rules=["no_combos"],
+            )
+            _assert_legal_budget_deck(d, set(d["commander"]["color_identity"]), max_price=max_p)
+            spells = [c for cat, lst in d["categories"].items() for c in lst if cat not in ("commander", "lands")]
+            kicker_cnt = sum(1 for c in spells if synergy_engine.is_kicker_card(c))
+            assert kicker_cnt >= 15, f"{cmdr} ({bud} B{br}) only got {kicker_cnt} kicker spells"
+            assert d["coherence"].get("kicker_spells_in_99") == kicker_cnt
+            assert d["coherence"]["coherence_pct"] >= 70.0
+            assert d["bracket_compliance"]["compliant"] is True
     finally:
         conn.close()

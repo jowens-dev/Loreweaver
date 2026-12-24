@@ -311,6 +311,18 @@ MECHANICAL_TAG_PATTERNS: dict[str, list[str]] = {
         r"(?<!non)(?<!non-)legendary\s+permanent\s+you\s+control\s+enters",
         r"(?<!non)(?<!non-)legendary\s+cards?\s+in\s+your\s+graveyard",
     ],
+    "kicker_producer": [
+        r"\b(?:multi)?kicker\s*(?:—|\{)",
+        r"creature\s+spells\s+you\s+cast\s+have\s+(?:[a-z]+\s+)?kicker\b",
+    ],
+    "payoff_on_kicker": [
+        r"whenever\s+you\s+cast\s+a\s+spell,\s*if\s+that\s+spell\s+was\s+kicked\b",
+        r"whenever\s+(?:you\s+cast\s+a|a)\s+kicked\s+spell\b",
+        r"the\s+first\s+kicked\s+spell\s+you\s+cast\b",
+        r"kicked\s+spells?\s+you\s+cast\s+cost\b",
+        r"spend\s+this\s+mana\s+only\s+to\s+cast\s+[^\n.]{0,35}\bkicked\s+spells?\b",
+        r"reveal\s+a\s+card\s+with\s+a\s+kicker\s+cost\b",
+    ],
     "payoff_on_copy_clone": [
         r"the\s+\"legend\s+rule\"\s+doesn'?t\s+apply",
         r"except\s+it\s+isn'?t\s+legendary|except\s+it'?s\s+not\s+legendary|isn'?t\s+legendary\s+if",
@@ -471,7 +483,7 @@ class CardVector:
     innate_outputs: set[str] = field(default_factory=set)
     is_permanent: bool = False
     is_repeatable: bool = False
-    # v2 Producer/Consumer Graph Ontology fields (50 structured event types)
+    # v2 Producer/Consumer Graph Ontology fields (52 structured event types)
     produces: dict[str, float] = field(default_factory=dict)
     consumes: dict[str, float] = field(default_factory=dict)
     innate_produces: set[str] = field(default_factory=set)
@@ -480,7 +492,7 @@ class CardVector:
 
 
 # =============================================================================
-# Loreweaver Synergy Engine v2: 51-Event Producer / Consumer Tag Ontology
+# Loreweaver Synergy Engine v2: 52-Event Producer / Consumer Tag Ontology
 # =============================================================================
 
 ONTOLOGY_EVENTS: list[str] = [
@@ -535,6 +547,7 @@ ONTOLOGY_EVENTS: list[str] = [
     "copy_clone_effects",
     "experience_counters",
     "legendary_historic_matters",
+    "kicked_spell_cast",
 ]
 
 EVENT_LABELS: dict[str, str] = {
@@ -589,6 +602,7 @@ EVENT_LABELS: dict[str, str] = {
     "copy_clone_effects": "copy/clone effects",
     "experience_counters": "experience counters",
     "legendary_historic_matters": "legendary/historic matters",
+    "kicked_spell_cast": "kicked spell cast",
 }
 
 # Generic subtypes that should NOT auto-form tribal edges unless commander explicitly cares
@@ -806,6 +820,7 @@ PRODUCES_PATTERNS: dict[str, list[str]] = {
     "copy_clone_effects": MECHANICAL_TAG_PATTERNS["copy_clone_producer"],
     "experience_counters": MECHANICAL_TAG_PATTERNS["experience_enabler"],
     "legendary_historic_matters": MECHANICAL_TAG_PATTERNS["legendary_historic_enabler"],
+    "kicked_spell_cast": MECHANICAL_TAG_PATTERNS["kicker_producer"],
 }
 
 # Structured CONSUMES patterns: card triggers on / pays off / needs this event
@@ -1034,6 +1049,7 @@ CONSUMES_PATTERNS: dict[str, list[str]] = {
     "copy_clone_effects": MECHANICAL_TAG_PATTERNS["payoff_on_copy_clone"],
     "experience_counters": MECHANICAL_TAG_PATTERNS["payoff_on_experience"],
     "legendary_historic_matters": MECHANICAL_TAG_PATTERNS["payoff_on_legendary_historic"],
+    "kicked_spell_cast": MECHANICAL_TAG_PATTERNS["payoff_on_kicker"],
 }
 
 # Precompile ontology regexes once at module import for speed
@@ -1150,6 +1166,37 @@ def is_experience_commander(cmd_vec: CardVector) -> bool:
 def is_legendary_historic_commander(cmd_vec: CardVector) -> bool:
     """Return True for commanders whose payoff requires legendary or historic spell/permanent density."""
     return "legendary_historic_matters" in cmd_vec.consumes
+
+
+_MULTIKICKER_PRODUCE_WEIGHT = 1.6
+_KICKER_PRODUCE_WEIGHT = 1.4
+_KICKER_SELF_ORACLE_RE = re.compile(
+    r"(?:^|\n|,)\s*(?:multi)?kicker\s*(?:—|\{)",
+    re.IGNORECASE,
+)
+_KICKER_ORACLE_RE = re.compile(
+    r"\b(?:multi)?kicker\s*(?:—|\{)|\bcreature\s+spells\s+you\s+cast\s+have\s+(?:[a-z]+\s+)?kicker\b",
+    re.IGNORECASE,
+)
+
+
+def is_kicker_card(card: dict[str, Any]) -> bool:
+    """Return True strictly for cards that carry Kicker/Multikicker themselves (excludes kicker-granters)."""
+    kws = card.get("keywords") or []
+    if isinstance(kws, str):
+        kws_lc = {kws.strip().lower()}
+    else:
+        kws_lc = {str(k).strip().lower() for k in kws if k}
+    if "kicker" in kws_lc or "multikicker" in kws_lc:
+        return True
+    raw_o = str(card.get("oracle_text") or "")
+    clean_o = re.sub(r"\([^)]*\)", "", raw_o)
+    return bool(_KICKER_SELF_ORACLE_RE.search(clean_o))
+
+
+def is_kicker_payoff_commander(cmd_vec: CardVector) -> bool:
+    """Return True for commanders whose payoff specifically requires casting kicked spells (not self-kicker)."""
+    return "kicked_spell_cast" in cmd_vec.consumes
 
 
 def is_tap_ping_death_commander(cmd_vec: CardVector) -> bool:
@@ -1574,6 +1621,59 @@ def compile_card_vector(card: dict[str, Any]) -> CardVector:
     ):
         tags.discard("payoff_on_tokens")
         consumes.pop("token_created", None)
+
+    # Kicker / Multikicker producer vs kicked-cast payoff distinction
+    kws_raw = card.get("keywords") or []
+    kws_lc = {kws_raw.strip().lower()} if isinstance(kws_raw, str) else {str(k).strip().lower() for k in kws_raw if k}
+    has_multikicker = "multikicker" in kws_lc or bool(re.search(r"\bmultikicker\s*(?:—|\{)", norm_oracle))
+    has_kicker_kw = has_multikicker or "kicker" in kws_lc or bool(_KICKER_ORACLE_RE.search(norm_oracle))
+    if has_kicker_kw:
+        produces["kicked_spell_cast"] = max(
+            produces.get("kicked_spell_cast", 0.0),
+            _MULTIKICKER_PRODUCE_WEIGHT if has_multikicker else _KICKER_PRODUCE_WEIGHT,
+        )
+        tags.add("kicker_producer")
+    else:
+        produces.pop("kicked_spell_cast", None)
+        tags.discard("kicker_producer")
+
+    # Guard against opponent-kicker hate (e.g. Ertai's Trickery: "Counter target spell if it was kicked.")
+    is_kicker_hate = bool(
+        re.search(r"\bcounter\s+target\s+spell\s+if\s+it\s+was\s+kicked\b", norm_oracle)
+        and not re.search(r"whenever\s+you\s+cast\s+a\s+(?:kicked\s+spell|spell,?\s*if\s+that\s+spell\s+was\s+kicked)", norm_oracle)
+    )
+    if is_kicker_hate:
+        consumes.pop("kicked_spell_cast", None)
+        tags.discard("payoff_on_kicker")
+    elif "kicked_spell_cast" in consumes:
+        # Distinguish kicked-cast triggers from generic spell_cast_any and counter-only plans
+        has_triggered_kicker_payoff = bool(
+            re.search(
+                r"whenever\s+you\s+cast\s+a\s+spell,?\s*if\s+that\s+spell\s+was\s+kicked\b|whenever\s+(?:you\s+cast\s+a|a)\s+kicked\s+spell\b",
+                norm_oracle,
+            )
+        )
+        consumes["kicked_spell_cast"] = max(consumes["kicked_spell_cast"], 2.0 if has_triggered_kicker_payoff else 1.6)
+        tags.add("payoff_on_kicker")
+        # Remove unconditional spell_cast_any unless card also has a non-kicked cast trigger
+        has_unconditional_spell_cast = bool(
+            re.search(r"whenever\s+(?:you|a\s+player)\s+casts?\s+a\s+spell(?!,?\s*if\s+that\s+spell\s+was\s+kicked\b)", norm_oracle)
+            or re.search(r"\bstorm\b", norm_oracle)
+        )
+        if not has_unconditional_spell_cast:
+            consumes.pop("spell_cast_any", None)
+        # If +1/+1 counters ONLY appear inside a kicked-spell trigger (not ETB/mana counters like Verazol),
+        # keep counter_amplification/proliferate secondary so kicked_spell_cast drives deckbuilding.
+        if has_triggered_kicker_payoff and not re.search(
+            r"enters\s+with\s+[^\n.]{0,40}counter|whenever\s+(?!you\s+cast\s+a\s+(?:kicked\s+spell|spell,\s*if\s+that\s+spell\s+was\s+kicked))",
+            norm_oracle,
+        ):
+            if "counter_amplification" in consumes:
+                consumes["counter_amplification"] = min(consumes["counter_amplification"], 0.5)
+            if "proliferate" in consumes:
+                consumes["proliferate"] = min(consumes["proliferate"], 0.5)
+    else:
+        tags.discard("payoff_on_kicker")
 
     if "copy_clone_effects" not in produces:
         tags.discard("copy_clone_producer")
@@ -2049,6 +2149,16 @@ def score_commander_payoff_alignment(
             bonus += 40.0
             notes.append(f"Legendary/historic payoff scaling with {cmd_vec.name}")
 
+    # 27. Kicked-spell payoff commanders (Kicker/Multikicker producers & kicked-cast payoffs)
+    if is_kicker_payoff_commander(cmd_vec):
+        if "payoff_on_kicker" in cand_vec.tags:
+            bonus += 45.0
+            notes.append(f"Kicked-spell payoff/enabler scaling with {cmd_vec.name}")
+        elif "kicker_producer" in cand_vec.tags:
+            is_multi = (cand_vec.produces.get("kicked_spell_cast", 0.0) >= _MULTIKICKER_PRODUCE_WEIGHT)
+            bonus += 44.0 if is_multi else 38.0
+            notes.append(f"{'Multikicker' if is_multi else 'Kicker'} spell triggering {cmd_vec.name}")
+
     return (bonus, notes)
 
 
@@ -2262,6 +2372,7 @@ _EVENT_EDGE_WEIGHTS: dict[str, float] = {
     "copy_clone_effects": 2.0,
     "experience_counters": 2.0,
     "legendary_historic_matters": 2.1,
+    "kicked_spell_cast": 2.2,
 }
 
 

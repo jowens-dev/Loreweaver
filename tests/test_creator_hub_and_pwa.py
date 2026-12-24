@@ -115,6 +115,12 @@ def test_video_decks_data_integrity():
         "bad-commander-rehab-ep003-axelrod",
         "bad-commander-rehab-ep002-akuta",
         "bad-commander-rehab-ep001-mishra",
+        "bad-commander-rehab-ep004-belbe",
+        "bad-commander-rehab-ep005-iname-as-one",
+        "bad-commander-rehab-ep006-kiyomaro",
+        "bad-commander-rehab-ep008-soramaro",
+        "bad-commander-rehab-ep009-tymaret",
+        "bad-commander-rehab-ep010-sekki",
         "belbe-budget",
         "esika-bridge",
         "zada-storm",
@@ -123,6 +129,7 @@ def test_video_decks_data_integrity():
     }
     missing = required_ids - set(ids)
     assert not missing, f"Missing expected video decks: {sorted(missing)}"
+    assert not any("ep007" in i.lower() for i in ids), "Ep.007 must remain held until Muse re-verifies"
 
     for d in decks:
         assert d.get("totalCards") == 100, f"Deck {d.get('id')} totalCards != 100"
