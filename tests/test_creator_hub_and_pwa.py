@@ -118,6 +118,7 @@ def test_video_decks_data_integrity():
         "bad-commander-rehab-ep004-belbe",
         "bad-commander-rehab-ep005-iname-as-one",
         "bad-commander-rehab-ep006-kiyomaro",
+        "bad-commander-rehab-ep007-hallar",
         "bad-commander-rehab-ep008-soramaro",
         "bad-commander-rehab-ep009-tymaret",
         "bad-commander-rehab-ep010-sekki",
@@ -129,7 +130,20 @@ def test_video_decks_data_integrity():
     }
     missing = required_ids - set(ids)
     assert not missing, f"Missing expected video decks: {sorted(missing)}"
-    assert not any("ep007" in i.lower() for i in ids), "Ep.007 must remain held until Muse re-verifies"
+    assert "Haunted House" not in content, "Side-deck Attraction Haunted House must not appear in any VIDEO_DECKS export"
+
+    by_id = {d["id"]: d for d in decks}
+    ep7 = by_id["bad-commander-rehab-ep007-hallar"]
+    assert ep7["releaseDate"] == "2026-12-28"
+    assert ep7["edhrecRank"] == "#21,000"
+    assert "$28.94" in ep7["budgetLabel"]
+    assert "$25.45" in ep7["manapoolButtonLabel"]
+
+    ep10 = by_id["bad-commander-rehab-ep010-sekki"]
+    assert ep10["releaseDate"] == "2026-12-31"
+    assert "$31.86" in ep10["budgetLabel"]
+    assert "$24.65" in ep10["manapoolButtonLabel"]
+    assert "38 Forest" in ep10["manapoolExport"]
 
     for d in decks:
         assert d.get("totalCards") == 100, f"Deck {d.get('id')} totalCards != 100"

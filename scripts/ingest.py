@@ -21,8 +21,18 @@ NOISE_TYPES = {
 
 EXCLUDED_LAYOUTS = {
     "token", "double_faced_token", "art_series", "emblem",
-    "vanguard", "planar", "scheme"
+    "vanguard", "planar", "scheme", "attraction", "contraption"
 }
+
+EXCLUDED_SIDE_DECK_TYPES = {"attraction", "contraption"}
+
+
+def is_side_deck_card(type_line: str | None, layout: str | None = "") -> bool:
+    """Return True for Attraction/Contraption side-deck cards (never legal in the 99-card main deck)."""
+    if (layout or "").strip().lower() in EXCLUDED_SIDE_DECK_TYPES:
+        return True
+    tokens = (type_line or "").replace("—", " ").replace("-", " ").replace("//", " ").lower().split()
+    return any(tok in EXCLUDED_SIDE_DECK_TYPES for tok in tokens)
 
 
 def normalize_color_identity(colors: list[str] | str | None) -> str:
@@ -171,6 +181,10 @@ def ingest_oracle_data(json_path: Path, db_path: Path) -> tuple[int, int]:
             colors = normalize_color_identity(card.get("colors", []))
             image_uris = card.get("image_uris", {})
             image_url = image_uris.get("normal") or image_uris.get("small") or ""
+
+        # Data Hygiene: Exclude Attraction/Contraption side-deck cards (including DFC faces)
+        if is_side_deck_card(type_line, layout):
+            continue
 
         # Parse types and subtypes across the entire type line
         clean_types = type_line.replace("—", " ").replace("-", " ").replace("//", " ").lower().split()

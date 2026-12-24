@@ -140,3 +140,106 @@ def test_predictive_search_filters_illegal_commanders():
     assert len(lotus_results) == 0, "Banned Jeweled Lotus must never appear in search"
 
     conn.close()
+
+
+def test_ingest_excludes_attraction_and_contraption_side_deck_cards(tmp_path):
+    """Verify ingest.py excludes Attraction/Contraption side-deck cards by type/layout without blocking normal names."""
+    import json
+    import sqlite3
+    import ingest
+
+    assert ingest.is_side_deck_card("Artifact — Attraction", "normal") is True
+    assert ingest.is_side_deck_card("Artifact — Contraption", "normal") is True
+    assert ingest.is_side_deck_card("Artifact", "attraction") is True
+    assert ingest.is_side_deck_card("Artifact", "contraption") is True
+    assert ingest.is_side_deck_card("Creature // Artifact — Attraction", "transform") is True
+    assert ingest.is_side_deck_card("Artifact", "normal") is False
+    assert ingest.is_side_deck_card("Instant", "normal") is False
+
+    sample_cards = [
+        {
+            "name": "Sample Ride",
+            "layout": "normal",
+            "type_line": "Artifact — Attraction",
+            "oracle_text": "Visit — Draw a card.",
+            "color_identity": [],
+            "colors": [],
+            "cmc": 0,
+            "legalities": {"commander": "legal"},
+        },
+        {
+            "name": "Sample Gear",
+            "layout": "contraption",
+            "type_line": "Artifact — Contraption",
+            "oracle_text": "Whenever you crank this Contraption, gain 1 life.",
+            "color_identity": [],
+            "colors": [],
+            "cmc": 0,
+            "legalities": {"commander": "legal"},
+        },
+        {
+            "name": "Sample Flip // Sample Booth",
+            "layout": "transform",
+            "card_faces": [
+                {"type_line": "Creature — Human", "oracle_text": ""},
+                {"type_line": "Artifact — Attraction", "oracle_text": ""},
+            ],
+            "color_identity": ["G"],
+            "colors": ["G"],
+            "cmc": 2,
+            "legalities": {"commander": "legal"},
+        },
+        {
+            "name": "Attraction of the Void",
+            "layout": "normal",
+            "type_line": "Instant",
+            "oracle_text": "Exile target creature.",
+            "color_identity": ["B"],
+            "colors": ["B"],
+            "cmc": 3,
+            "legalities": {"commander": "legal"},
+        },
+        {
+            "name": "Sol Ring",
+            "layout": "normal",
+            "type_line": "Artifact",
+            "oracle_text": "{T}: Add {C}{C}.",
+            "color_identity": [],
+            "colors": [],
+            "cmc": 1,
+            "legalities": {"commander": "legal"},
+        },
+    ]
+
+    in_json = tmp_path / "oracle.json"
+    out_db = tmp_path / "cards.db"
+    in_json.write_text(json.dumps(sample_cards), encoding="utf-8")
+
+    total, _ = ingest.ingest_oracle_data(in_json, out_db)
+    assert total == 2
+
+    con = sqlite3.connect(str(out_db))
+    names = {r[0] for r in con.execute("SELECT name FROM cards").fetchall()}
+    con.close()
+    assert names == {"Attraction of the Void", "Sol Ring"}
+
+
+def test_cards_db_has_zero_legal_attractions_or_contraptions():
+    """Verify live data/cards.db marks zero Attraction/Contraption side-deck cards as commander_legal=1."""
+    conn = db.get_connection()
+    try:
+        cur = conn.cursor()
+        cnt = cur.execute(
+            """
+            SELECT COUNT(*) FROM cards
+            WHERE commander_legal = 1
+              AND (
+                lower(type_line) LIKE '%attraction%'
+                OR lower(type_line) LIKE '%contraption%'
+                OR lower(layout) IN ('attraction', 'contraption')
+              )
+            """
+        ).fetchone()[0]
+        assert cnt == 0, f"Found {cnt} Attraction/Contraption cards marked commander_legal=1 in data/cards.db"
+    finally:
+        conn.close()

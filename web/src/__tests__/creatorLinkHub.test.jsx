@@ -217,26 +217,28 @@ describe('CreatorLinkHub & VIDEO_DECKS Ep. 003 Axelrod spotlight', () => {
       })
     );
 
-    // Budget (<$100) filter pill keeps Ep.001-003 + Ep.004-006 + Ep.008-010 + Belbe/Zada (11 decks) and hides Moderate Budget decks
+    // Budget (<$100) filter pill keeps Ep.001-010 + Belbe/Zada (12 decks) and hides Moderate Budget decks
     fireEvent.click(screen.getByRole('button', { name: 'Budget (<$100)' }));
-    expect(screen.getByText('11 Decks')).toBeTruthy();
+    expect(screen.getByText('12 Decks')).toBeTruthy();
     expect(screen.getAllByText('Axelrod Gunnarson').length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText('Akuta, Born of Ash').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('Mishra, Artificer Prodigy').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Hallar, the Firefletcher').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('Iname as One').length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText('Esika, God of the Tree')).toBeNull();
     expect(screen.queryByText('Talion, the Kindly Lord')).toBeNull();
   });
 
   it('auto-flips featured deck at America/New_York midnight and validates Ep.004-010 backlog metadata', () => {
-    expect(VIDEO_DECKS.length).toBe(14);
+    expect(VIDEO_DECKS.length).toBe(15);
     const prerecorded = [
       ['bad-commander-rehab-ep004-belbe', '2026-12-25', 'Dec 25, 2026', '$37.85', '$26.32'],
       ['bad-commander-rehab-ep005-iname-as-one', '2026-12-26', 'Dec 26, 2026', '$32.64', '$24.42'],
       ['bad-commander-rehab-ep006-kiyomaro', '2026-12-27', 'Dec 27, 2026', '$35.18', '$28.70'],
+      ['bad-commander-rehab-ep007-hallar', '2026-12-28', 'Dec 28, 2026', '$28.94', '$25.45'],
       ['bad-commander-rehab-ep008-soramaro', '2026-12-29', 'Dec 29, 2026', '$42.85', '$33.55'],
       ['bad-commander-rehab-ep009-tymaret', '2026-12-30', 'Dec 30, 2026', '$36.35', '$28.95'],
-      ['bad-commander-rehab-ep010-sekki', '2026-12-31', 'Dec 31, 2026', '$32.24', '$25.00'],
+      ['bad-commander-rehab-ep010-sekki', '2026-12-31', 'Dec 31, 2026', '$31.86', '$24.65'],
     ];
 
     for (const [id, rdate, rlabel, mkt, mp] of prerecorded) {
@@ -254,11 +256,12 @@ describe('CreatorLinkHub & VIDEO_DECKS Ep. 003 Axelrod spotlight', () => {
       expect(deck.desc.toLowerCase()).toContain('affiliate proceeds go to keeping the app free, at zero extra cost to you');
       expect(deck.desc).not.toContain('%');
       for (const k of ['manapoolExport', 'moxfieldExport', 'archidektExport', 'decklistText']) {
+        expect(deck[k]).not.toContain('Haunted House');
         expect(parseDeckQuantities(deck[k]).total).toBe(100);
       }
     }
-    // Ep. 007 is explicitly held until Muse re-verifies
-    expect(VIDEO_DECKS.some((d) => /ep007/i.test(d.id))).toBe(false);
+    expect(VIDEO_DECKS.find((d) => d.id === 'bad-commander-rehab-ep007-hallar').edhrecRank).toBe('#21,000');
+    expect(VIDEO_DECKS.find((d) => d.id === 'bad-commander-rehab-ep010-sekki').manapoolExport).toContain('38 Forest');
 
     // Timezone rollover checks (EST = UTC-5 in December)
     expect(getNewYorkDateString(new Date('2026-12-25T04:59:59Z'))).toBe('2026-12-24');
@@ -267,7 +270,7 @@ describe('CreatorLinkHub & VIDEO_DECKS Ep. 003 Axelrod spotlight', () => {
     expect(getFeaturedDeck(VIDEO_DECKS, new Date('2026-12-25T05:00:00Z')).id).toBe('bad-commander-rehab-ep004-belbe');
     expect(getFeaturedDeck(VIDEO_DECKS, new Date('2026-12-26T05:00:00Z')).id).toBe('bad-commander-rehab-ep005-iname-as-one');
     expect(getFeaturedDeck(VIDEO_DECKS, new Date('2026-12-27T05:00:00Z')).id).toBe('bad-commander-rehab-ep006-kiyomaro');
-    expect(getFeaturedDeck(VIDEO_DECKS, new Date('2026-12-28T17:00:00Z')).id).toBe('bad-commander-rehab-ep006-kiyomaro');
+    expect(getFeaturedDeck(VIDEO_DECKS, new Date('2026-12-28T05:00:00Z')).id).toBe('bad-commander-rehab-ep007-hallar');
     expect(getFeaturedDeck(VIDEO_DECKS, new Date('2026-12-29T05:00:00Z')).id).toBe('bad-commander-rehab-ep008-soramaro');
     expect(getFeaturedDeck(VIDEO_DECKS, new Date('2026-12-30T05:00:00Z')).id).toBe('bad-commander-rehab-ep009-tymaret');
     expect(getFeaturedDeck(VIDEO_DECKS, new Date('2026-12-31T05:00:00Z')).id).toBe('bad-commander-rehab-ep010-sekki');
